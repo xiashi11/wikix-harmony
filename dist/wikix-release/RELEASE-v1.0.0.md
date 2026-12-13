@@ -40,17 +40,6 @@ Wikipedia 的 HarmonyOS 原生客户端。ArkTS + ArkUI 全声明式构建，系
 
 Wikimedia OAuth 登录与条目编辑。编辑请在浏览器中进行。
 
-## 安装
-
-⚠️ 本包**未签名**（`entry-default-unsigned.hap`，1,498,427 字节，SHA-256 `48670A3724E82C444B08FAFF40E45A747A7D3C9C79CFABC25F74BF6ABB1FAD50`）。HarmonyOS 校验签名，**真机装不上，仅模拟器可用**。
-
-真机装法：clone 仓库后用 DevEco Studio 打开，`File → Project Structure → Signing Configs` 勾选自动生成签名（需登录华为账号），再 `Build → Build Hap(s)`，得到 `entry-default-signed.hap`：
-
-```powershell
-hdc install -r entry\build\default\outputs\default\entry-default-signed.hap
-hdc shell aa start -a EntryAbility -b org.wikipedia.harmony
-```
-
 ## 环境
 
 - HarmonyOS 6.0.0（API 20）及以上，手机

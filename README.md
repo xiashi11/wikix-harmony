@@ -70,13 +70,6 @@ devecocli build
 
 产物：`entry/build/default/outputs/default/entry-default-signed.hap`
 
-仓库内 `build-profile.json5` 未内置 `signingConfigs`。真机安装需要用你自己的调试证书签名（DevEco Studio → File → Project Structure → Signing Configs → Automatically generate signature）；未签名 HAP 只能在模拟器安装。
-
-```powershell
-hdc install -r entry\build\default\outputs\default\entry-default-signed.hap
-hdc shell aa start -a EntryAbility -b org.wikipedia.harmony
-```
-
 ## 网络
 
 应用直接调用 `*.wikipedia.org` 的 MediaWiki REST / Action API。若所在网络无法直连，可在「设置 → 外观与文字 → 高级 → 服务端点」填入自建反代地址，仓库内提供一份单文件实现：
@@ -102,9 +95,9 @@ entry/src/main/ets
 
 ## 下载与上架材料
 
-- 安装包：`dist/wikix-release/01-package/WikiX-1.0.0-unsigned.hap`（1.43 MB，**未签名**，仅模拟器可装）
+- 安装包：`dist/wikix-release/01-package/WikiX-1.0.0-unsigned.hap`（1.43 MB）
 - 完整材料包：`dist/WikiX-1.0.0-上架材料.zip`——图标（1024 / 圆角 / 512 / 216 / 透明前景 / SVG）、4 张真机截图、一句话与短/标准/长描述、包信息与权限清单、隐私说明、GPL 全文
-- 说明：`dist/wikix-release/上架说明.md`（各渠道字段对照、签名流程）
+- 说明：`dist/wikix-release/上架说明.md`（各渠道字段对照）
 
 ## 许可
 
