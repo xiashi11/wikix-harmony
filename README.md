@@ -95,7 +95,7 @@ entry/src/main/ets
 
 ## 下载与上架材料
 
-- 安装包：`dist/wikix-release/01-package/WikiX-1.0.0-unsigned.hap`（1.43 MB）
+- 安装包：`dist/wikix-release/01-package/WikiX-1.0.0-unsigned.hap`（0.67 MB，release 构建）
 - 完整材料包：`dist/WikiX-1.0.0-上架材料.zip`——图标（1024 / 圆角 / 512 / 216 / 透明前景 / SVG）、4 张真机截图、一句话与短/标准/长描述、包信息与权限清单、隐私说明、GPL 全文
 - 说明：`dist/wikix-release/上架说明.md`（各渠道字段对照）
 
