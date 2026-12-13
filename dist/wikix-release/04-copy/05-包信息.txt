@@ -6,8 +6,8 @@
 设备类型：phone
 分类：图书与阅读（次选：效率 / 工具）
 语言：简体中文、繁體中文、English
-安装包：WikiX-1.0.0-unsigned.hap，707,736 字节（0.67 MB），release 构建（debug=false，无 SourceMap）
-SHA-256：A8ABA8270A95CB88D9165873604C02D2542CC854AE0C993C592339FCCA7AD703
+安装包：WikiX-1.0.0-unsigned.hap，708,056 字节（0.67 MB），release 构建（debug=false，无 SourceMap）
+SHA-256：350AFC63008A004ADD4931E2B7C41770F9C00C2F54B7981F818FFC259E1915C6
 开发者：xiashi11
 开源地址：https://github.com/xiashi11/wikix-harmony
 许可证：GPL-3.0

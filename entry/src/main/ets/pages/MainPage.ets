@@ -44,6 +44,8 @@ struct MainPage {
   /** 页签标题栏的副标题要跟着数量走 */
   @StorageLink('wpSavedRev') savedRev: number = 0;
   @StorageLink('wpHistoryRev') historyRev: number = 0;
+  /** 探索页右上角的语言胶囊：必须订阅状态，否则切换语言后仍显示旧名字 */
+  @StorageProp('wpLang') lang: string = 'zh';
   private guideSwiper: SwiperController = new SwiperController();
   private navStack: NavPathStack = new NavPathStack();
   /** 每个一级页一条独立栈：标题栏才能是 NavDestination 的系统栏（带沉浸材质） */
@@ -295,7 +297,7 @@ struct MainPage {
       .layoutWeight(1)
 
       Row({ space: 6 }) {
-        Text(WpStore.langName(WpStore.lang))
+        Text(WpStore.langName(this.lang))
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.wp_brand'))
