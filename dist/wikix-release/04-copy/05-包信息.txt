@@ -1,0 +1,25 @@
+应用名：WikiX
+英文名：WikiX
+包名 / Bundle Name：org.wikipedia.harmony
+版本：1.0.0（versionCode 1000000）
+适用系统：HarmonyOS 6.0.0（API 20）及以上
+设备类型：phone
+分类：图书与阅读（次选：效率 / 工具）
+语言：简体中文、繁體中文、English
+安装包：WikiX-1.0.0-unsigned.hap，1,498,427 字节（1.43 MB）
+SHA-256：48670A3724E82C444B08FAFF40E45A747A7D3C9C79CFABC25F74BF6ABB1FAD50
+开发者：xiashi11
+开源地址：https://github.com/xiashi11/wikix-harmony
+许可证：GPL-3.0
+
+关键词（逗号分隔，各站按字数上限自取）：
+维基百科,Wikipedia,wiki,维基,百科,阅读,离线阅读,知识,鸿蒙,HarmonyOS,原生
+
+权限清单与用途：
+- ohos.permission.INTERNET：获取条目、图片
+- ohos.permission.GET_NETWORK_INFO：判断在线/离线，决定读缓存还是走网络
+- ohos.permission.VIBRATE：长按、下拉刷新等触感反馈
+- ohos.permission.PUBLISH_AGENT_REMINDER：每日探索提醒（系统提醒代理）
+- ohos.permission.APPROXIMATELY_LOCATION / LOCATION：仅「附近条目」按距离排序，使用中获取
+
+无：通讯录、相机、麦克风、存储读写、应用列表、剪贴板读取。

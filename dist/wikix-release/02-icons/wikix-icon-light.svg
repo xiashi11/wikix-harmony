@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="1024" y2="1024">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#EDF2FA"/>
+    </linearGradient>
+    <linearGradient id="fade" gradientUnits="userSpaceOnUse" x1="0" y1="620" x2="0" y2="880">
+      <stop offset="0" stop-color="#2F5BFF" stop-opacity="1"/>
+      <stop offset="1" stop-color="#2F5BFF" stop-opacity="0.1"/>
+    </linearGradient>
+    <linearGradient id="emerge" gradientUnits="userSpaceOnUse" x1="0" y1="420" x2="0" y2="520">
+      <stop offset="0" stop-color="#000000"/>
+      <stop offset="1" stop-color="#FFFFFF"/>
+    </linearGradient>
+    <mask id="up" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect width="1024" height="1024" fill="url(#emerge)"/>
+    </mask>
+  </defs>
+  <rect width="1024" height="1024" rx="220" fill="url(#bg)"/>
+  <g mask="url(#up)">
+    <text x="512" y="762" text-anchor="middle"
+          font-family="'Times New Roman', Georgia, 'Liberation Serif', serif"
+          font-size="600" font-weight="700"
+          fill="none" stroke="url(#fade)" stroke-width="24">W</text>
+  </g>
+  <text x="512" y="712" text-anchor="middle"
+        font-family="'Times New Roman', Georgia, 'Liberation Serif', serif"
+        font-size="600" font-weight="700"
+        fill="#0E1218">W</text>
+</svg>

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- 折中档：黑 W + 右移 24、描边 28 的蓝轮廓（透明底） -->
+  <text x="536" y="704" text-anchor="middle"
+        font-family="'Times New Roman', Georgia, 'Liberation Serif', serif"
+        font-size="560" font-weight="700"
+        fill="none" stroke="#2F5BFF" stroke-width="28">W</text>
+  <text x="512" y="704" text-anchor="middle"
+        font-family="'Times New Roman', Georgia, 'Liberation Serif', serif"
+        font-size="560" font-weight="700"
+        fill="#0E1218">W</text>
+</svg>
