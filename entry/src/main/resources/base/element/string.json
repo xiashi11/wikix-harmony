@@ -1,0 +1,33 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "维基百科 · HarmonyOS 原生客户端"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "WikiX"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "WikiX"
+    },
+    {
+      "name": "app_name",
+      "value": "WikiX"
+    },
+    {
+      "name": "location_reason",
+      "value": "用于检索你周边的维基百科条目"
+    },
+    {
+      "name": "form_display_name",
+      "value": "每日精选"
+    },
+    {
+      "name": "form_desc",
+      "value": "维基百科每日精选入口"
+    }
+  ]
+}
+

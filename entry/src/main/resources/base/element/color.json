@@ -1,0 +1,85 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "wp_bg",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "wp_surface",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "wp_surface_alt",
+      "value": "#F8F9FA"
+    },
+    {
+      "name": "wp_surface_sunken",
+      "value": "#F1F4F8"
+    },
+    {
+      "name": "wp_text",
+      "value": "#202122"
+    },
+    {
+      "name": "wp_text_secondary",
+      "value": "#54595D"
+    },
+    {
+      "name": "wp_text_tertiary",
+      "value": "#72777D"
+    },
+    {
+      "name": "wp_divider",
+      "value": "#E6EAF0"
+    },
+    {
+      "name": "wp_brand",
+      "value": "#3366CC"
+    },
+    {
+      "name": "wp_brand_soft",
+      "value": "#EAF3FF"
+    },
+    {
+      "name": "wp_chip_bg",
+      "value": "#EEF2F7"
+    },
+    {
+      "name": "wp_card",
+      "value": "#F4F5F7"
+    },
+    {
+      "name": "wp_card_press",
+      "value": "#E8EAEE"
+    },
+    {
+      "name": "wp_selected",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "wp_tabbar",
+      "value": "#73FFFFFF"
+    },
+    {
+      "name": "wp_overlay",
+      "value": "#66000000"
+    },
+    {
+      "name": "wp_shadow",
+      "value": "#1F000000"
+    },
+    {
+      "name": "wp_skeleton",
+      "value": "#EDF0F4"
+    },
+    {
+      "name": "wp_accent_green",
+      "value": "#14866D"
+    }
+  ]
+}
+
