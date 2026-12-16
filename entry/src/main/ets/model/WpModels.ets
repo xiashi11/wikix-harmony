@@ -53,6 +53,34 @@ export interface WpOnThisDayItem {
   pages?: WpSummary[];
 }
 
+/** action=query&converttitles 的标题转换对：从原文到选定变体 */
+export interface WpConvertedTitle {
+  from: string;
+  to: string;
+}
+
+/** 本地化请求的页面条目：title 为原文，extract 已按变体转换 */
+export interface WpLocalizePage {
+  title: string;
+  extract?: string;
+}
+
+export interface WpLocalizeQuery {
+  converted?: WpConvertedTitle[];
+  pages?: WpLocalizePage[];
+}
+
+export interface WpLocalizePayload {
+  query: WpLocalizeQuery;
+}
+
+/** 一条已本地化的结果：原文标题 → 变体标题 + 变体摘要 */
+export interface WpLocalized {
+  from: string;
+  to: string;
+  extract: string;
+}
+
 export interface WpFeedImageDesc {
   text?: string;
   lang?: string;
@@ -99,6 +127,56 @@ export interface WpQueryPage {
   extract?: string;
   /** geosearch 生成器附带：与请求坐标的距离（米） */
   dist?: number;
+  /** prop=info 的字节数（建议编辑判据用） */
+  length?: number;
+  /** title 被换成简体显示字形后，这里保留页面真名（请求内容必须用它） */
+  page?: string;
+  /** prop=coordinates 返回的条目坐标（地图视图打点用） */
+  coordinates?: WpCoord[];
+}
+
+export interface WpCoord {
+  lat: number;
+  lon: number;
+  primary?: string;
+}
+
+/** prop=revisions 的单条修订（版本历史用） */
+export interface WpRevision {
+  revid: number;
+  parentid?: number;
+  user?: string;
+  timestamp?: string;
+  comment?: string;
+  size?: number;
+  /** 小编辑：formatversion=2 下是布尔 true，不是小编辑时字段不出现 */
+  minor?: boolean;
+  anon?: boolean;
+}
+
+export interface WpRevisionPage {
+  pageid?: number;
+  title: string;
+  revisions?: WpRevision[];
+}
+
+export interface WpRevisionPayload {
+  pages?: WpRevisionPage[];
+}
+
+export interface WpRevisionEnvelope {
+  query?: WpRevisionPayload;
+  error?: WpApiError;
+}
+
+/** action=compare 的返回：body 是一段现成的 diff HTML */
+export interface WpCompareBody {
+  body?: string;
+}
+
+export interface WpCompareEnvelope {
+  compare?: WpCompareBody;
+  error?: WpApiError;
 }
 
 export interface WpQueryPayload {
@@ -203,6 +281,30 @@ export interface WpSavedList {
   entries: WpSavedEntry[];
 }
 
+/** 推荐阅读列表（Discover）的持久化状态：条目与生成时间、是否有新内容 */
+export interface WpRecState {
+  items: WpSavedEntry[];
+  generatedAt: number;
+  isNew: boolean;
+}
+
+/** 阅读列表字节数缓存项 */
+export interface WpPageSize {
+  k: string;
+  v: number;
+}
+
+/** 账号同步回来的一条：只要标题和语言，其余字段入库时补空 */
+export class WpSyncRow {
+  title: string = '';
+  lang: string = 'zh';
+
+  constructor(title: string, lang: string) {
+    this.title = title;
+    this.lang = lang;
+  }
+}
+
 /** 浏览历史（持久化结构） */
 export interface WpHistoryEntry {
   title: string;
@@ -210,6 +312,38 @@ export interface WpHistoryEntry {
   description: string;
   thumb: string;
   viewedAt: number;
+  /** 正文纯文字字符数（旧数据没有，按 0 处理） */
+  chars?: number;
+  /** 累计停留秒数（旧数据没有，按 0 处理） */
+  seconds?: number;
+}
+
+/** 兴趣领域：首启勾选后用作「推荐给你」的种子 */
+export interface WpInterest {
+  id: string;
+  label: string;
+  /** 该领域的经典条目（简体标题），推荐取 related 时当种子 */
+  seeds: string[];
+}
+
+/** 一次阅读事件（阅读洞察的数据源；历史页用的是去重后的 WpHistoryEntry） */
+export interface WpReadLogEntry {
+  title: string;
+  lang: string;
+  ts: number;
+  seconds: number;
+  chars: number;
+}
+
+/** 浏览器式标签页（打开中的条目，可关闭，重启后保留） */
+export interface WpTabEntry {
+  title: string;
+  lang: string;
+  description: string;
+  thumb: string;
+  openedAt: number;
+  /** 上次离开时的正文滚动位置，切回标签时接着看 */
+  scrollTop?: number;
 }
 
 /** 语言定义 */

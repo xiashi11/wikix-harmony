@@ -22,6 +22,14 @@
         "name": "ohos.permission.INTERNET"
       },
       {
+        "name": "ohos.permission.MICROPHONE",
+        "reason": "$string:mic_reason",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "inuse"
+        }
+      },
+      {
         "name": "ohos.permission.GET_NETWORK_INFO"
       },
       {
@@ -61,6 +69,15 @@
         "startWindowIcon": "$media:startIcon",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
+        // 应用接续（C5）：跨设备把手上的条目接过去
+        "continuable": true,
+        "metadata": [
+          {
+            // 图标长按的快捷方式（C4）
+            "name": "ohos.ability.shortcuts",
+            "resource": "$profile:shortcuts_config"
+          }
+        ],
         "skills": [
           {
             "entities": [

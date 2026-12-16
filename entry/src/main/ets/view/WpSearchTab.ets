@@ -1,10 +1,16 @@
 import { WpScroll } from '../common/WpScroll';
+import { WpHz } from '../common/WpHz';
+import { WpTopBus } from '../common/WpTopBus';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { WpApi } from '../model/WpApi';
 import { WpStore } from '../model/WpStore';
 import { WpArticleParam, WpQueryPage, WpSummary } from '../model/WpModels';
 import { WpNav } from '../common/WpNav';
 import { WpChip, WpEmptyView } from '../components/WpCommon';
 import { WpIcon } from '../common/WpIcon';
+import { WpVoice } from '../common/WpVoice';
+import { common } from '@kit.AbilityKit';
+import { promptAction } from '@kit.ArkUI';
 
 /** 搜索关键词高亮片段 */
 class WpTextPart {
@@ -15,19 +21,78 @@ class WpTextPart {
 @Component
 export struct WpSearchTab {
   @StorageProp('wpLang') lang: string = 'zh';
+  /** 简体界面要和首页同一套字形，否则结果列表里简繁混排 */
+  @StorageProp('wpVariant') variant: string = 'zh-cn';
   @StorageProp('wpTopInset') topInset: number = 0;
   @StorageProp('wpBottomInset') bottomInset: number = 0;
   @StorageLink('wpQueryRev') queryRev: number = 0;
+  /** 首页搜索框回车带过来的关键词 */
+  @StorageLink('wpSearchSeed') @Watch('onSeedArrived') seed: string = '';
   @State keyword: string = '';
+  /** 双击搜索页签时翻一下，让搜索框拿到焦点 */
+  @State wantFocus: boolean = false;
   @State mode: string = 'idle';
   @State suggestions: WpQueryPage[] = [];
   @State results: WpQueryPage[] = [];
   @State searching: boolean = false;
   @State recentQueries: string[] = [];
+  /** 语音搜索录制中 */
+  @State listening: boolean = false;
   private timerId: number = -1;
+  /** 搜索结果列表：双击底栏「搜索」页签时回顶 */
+  private resultsScroll: Scroller = new Scroller();
+  /** 双击派发由主页面注入 */
+  topBus: WpTopBus = new WpTopBus();
+
+  /** 结果列表回到顶部 */
+  private backToTop(): void {
+    try {
+      this.resultsScroll.scrollEdge(Edge.Top);
+    } catch (e) {
+    }
+  }
+
+  /** 要焦点必须等切页真正结束：在「切页完成」回调里直接 requestFocus */
+  private focusInput(): void {
+    try {
+      this.getUIContext().getFocusController().activate(true);
+      this.getUIContext().getFocusController().requestFocus('wpSearchInput');
+    } catch (e) {
+    }
+  }
 
   aboutToAppear(): void {
+    // 双击页签：先回顶；聚焦等「切页完成」再要（切换动画中 requestFocus 会落空）
+    this.topBus.onTab(2, () => {
+      this.backToTop();
+    });
+    this.topBus.onLate(2, () => {
+      this.focusInput();
+    });
+    this.topBus.onBar(2, () => {
+      this.backToTop();
+    });
+    hilog.info(0x0000, 'WpTabs', 'WpSearchTab mount');
     this.recentQueries = WpStore.getRecentQueries();
+    // Tab 是懒构建的：从首页带词过来时组件可能刚挂载，@Watch 收不到这次变化
+    const q: string = this.seed.trim();
+    if (q.length > 0) {
+      this.seed = '';
+      this.keyword = q;
+      setTimeout(() => {
+        this.submitSearch();
+      }, 80);
+    }
+  }
+
+  onSeedArrived(): void {
+    const q: string = this.seed.trim();
+    if (q.length === 0) {
+      return;
+    }
+    this.seed = '';
+    this.keyword = q;
+    this.submitSearch();
   }
 
   private onQueryChanged(value: string): void {
@@ -44,8 +109,33 @@ export struct WpSearchTab {
     this.mode = 'suggest';
     this.timerId = setTimeout(async () => {
       const list: WpQueryPage[] = await WpApi.suggest(this.lang, value.trim());
-      this.suggestions = list;
+      this.suggestions = this.localizeList(list);
     }, 260);
+  }
+
+  /** 搜索接口按条目的原始字形返回，简体界面要统一成简体，否则一条列表里简繁混着 */
+  private localizeList(list: WpQueryPage[]): WpQueryPage[] {
+    if (this.lang !== 'zh' || this.variant === 'zh-tw') {
+      return list;
+    }
+    for (let i = 0; i < list.length; i++) {
+      const row: WpQueryPage = list[i];
+      // 真名先留一份：中文维基标题不做简繁互换，用简体字形去请求会直接 missing
+      row.page = row.title;
+      row.title = WpHz.toSimplified(row.title);
+      if (row.description !== undefined) {
+        row.description = WpHz.toSimplified(row.description);
+      }
+    }
+    return list;
+  }
+
+  /** 单行文案也走一遍字形兜底：接口的 description 和标题不一定是同一套字形 */
+  private locText(text: string): string {
+    if (this.lang !== 'zh' || this.variant === 'zh-tw') {
+      return text;
+    }
+    return WpHz.toSimplified(text);
   }
 
   private async submitSearch(): Promise<void> {
@@ -59,14 +149,19 @@ export struct WpSearchTab {
     await WpStore.addQuery(query);
     this.recentQueries = WpStore.getRecentQueries();
     const list: WpQueryPage[] = await WpApi.search(this.lang, query, 20);
-    this.results = list;
+    this.results = this.localizeList(list);
     this.searching = false;
+  }
+
+  private pageName(page: WpQueryPage): string {
+    const p: string | undefined = page.page;
+    return (p !== undefined && p.length > 0) ? p : page.title;
   }
 
   private openPage(page: WpQueryPage): void {
     const thumb: string = page.thumbnail === undefined ? '' : page.thumbnail.source;
     const desc: string = page.description === undefined ? '' : page.description;
-    WpNav.openArticle(new WpArticleParam(page.title, this.lang, desc, thumb));
+    WpNav.openArticle(new WpArticleParam(this.pageName(page), this.lang, desc, thumb));
   }
 
   private openTitle(title: string): void {
@@ -119,7 +214,7 @@ export struct WpSearchTab {
       ForEach(this.highlightParts(text), (part: WpTextPart, index: number) => {
         Span(part.text)
           .fontSize(textSize)
-          .fontColor(part.hit ? $r('app.color.wp_brand') : $r('app.color.wp_text'))
+          .fontColor(part.hit ? $r('app.color.wp_brand') : $r('sys.color.font_primary'))
           .fontWeight(part.hit || strong ? FontWeight.Medium : FontWeight.Normal)
       }, (part: WpTextPart, index: number) => 'sp_' + index.toString() + part.text)
     }
@@ -128,26 +223,95 @@ export struct WpSearchTab {
     .width('100%')
   }
 
+  private toast(msg: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 2000 });
+    } catch (err) {
+      // 提示失败不影响主流程
+    }
+  }
+
+  /** 语音搜索：点一下开录、再点一下出结果（系统离线识别，不联网） */
+  private async toggleVoice(): Promise<void> {
+    if (WpVoice.isRecording() || this.listening) {
+      WpVoice.stop();
+      return;
+    }
+    const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    await WpVoice.start(ctx, (text: string) => {
+      this.keyword = text;
+      this.onQueryChanged(text);
+      this.submitSearch();
+    }, (msg: string) => {
+      this.toast(msg);
+    }, (on: boolean) => {
+      this.listening = on;
+    });
+    this.listening = WpVoice.isRecording();
+  }
+
+  /** 语音按钮：系统符号 mic，录制中换成实心方块，不自己画图形 */
+  @Builder
+  micButton() {
+    Stack() {
+      if (this.listening) {
+        SymbolGlyph($r('sys.symbol.square_fill'))
+          .fontSize(18)
+          .fontColor([$r('app.color.wp_on_brand')])
+          .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+      } else {
+        SymbolGlyph($r('sys.symbol.mic'))
+          .fontSize(22)
+          .fontColor([$r('sys.color.font_secondary')])
+          .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+      }
+    }
+    .width(46)
+    .height(46)
+    .borderRadius(23)
+    .backgroundColor(this.listening ? $r('app.color.wp_brand') : $r('sys.color.comp_background_tertiary'))
+    .onClick(() => {
+      this.toggleVoice();
+    })
+  }
+
+  @Builder
+  searchField(autoFocus: boolean) {
+    Search({ value: $$this.keyword, placeholder: '搜索维基百科' })
+      .id('wpSearchInput')
+      .key('wpSearchInput')
+      .defaultFocus(autoFocus)
+      .layoutWeight(1)
+      .height(46)
+      .backgroundColor($r('sys.color.comp_background_tertiary'))
+      .placeholderColor($r('sys.color.font_tertiary'))
+      .placeholderFont({ size: 15 })
+      .fontColor($r('sys.color.font_primary'))
+      .textFont({ size: 15 })
+      .caretStyle({ color: $r('app.color.wp_brand') })
+      .searchButton('搜索')
+      .onChange((value: string) => {
+        this.onQueryChanged(value);
+      })
+      .onSubmit((value: string) => {
+        this.keyword = value;
+        this.submitSearch();
+      })
+  }
+
   @Builder
   searchBar() {
     Column() {
-      Search({ value: $$this.keyword, placeholder: '搜索维基百科' })
-        .width('100%')
-        .height(46)
-        .backgroundColor($r('app.color.wp_chip_bg'))
-        .placeholderColor($r('app.color.wp_text_tertiary'))
-        .placeholderFont({ size: 15 })
-        .fontColor($r('app.color.wp_text'))
-        .textFont({ size: 15 })
-        .caretStyle({ color: $r('app.color.wp_brand') })
-        .searchButton('搜索')
-        .onChange((value: string) => {
-          this.onQueryChanged(value);
-        })
-        .onSubmit((value: string) => {
-          this.keyword = value;
-          this.submitSearch();
-        })
+      Row({ space: 8 }) {
+        // 换 key 强制重建搜索框，defaultFocus 才会在重建时重新生效；
+        // 这样双击「搜索」页签能真的把光标放进输入框（requestFocus 对 Search 无效）
+        ForEach([this.wantFocus ? 1 : 0], (n: number) => {
+          this.searchField(n === 1)
+        }, (n: number) => 'searchField_' + n.toString())
+        this.micButton()
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
     .padding({ top: this.topInset + 58, bottom: 8 })
@@ -161,7 +325,7 @@ export struct WpSearchTab {
           Text('最近搜索')
             .fontSize(15)
             .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.wp_text'))
+            .fontColor($r('sys.color.font_primary'))
             .layoutWeight(1)
           Text('清除')
             .fontSize(13)
@@ -192,15 +356,15 @@ export struct WpSearchTab {
       }
 
       Column({ space: 12 }) {
-        WpIcon({ iconName: 'search', iconSize: 40, iconColor: $r('app.color.wp_text_tertiary') })
+        WpIcon({ iconName: 'search', iconSize: 40, iconColor: $r('sys.color.font_tertiary') })
           .margin({ bottom: 4 })
         Text('搜索' + WpStore.langName(this.lang) + '维基百科')
           .fontSize(16)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.wp_text'))
+          .fontColor($r('sys.color.font_primary'))
         Text('输入词条名称，即可检索全部条目')
           .fontSize(13)
-          .fontColor($r('app.color.wp_text_tertiary'))
+          .fontColor($r('sys.color.font_secondary'))
         Button('随机条目')
           .fontSize(14)
           .height(40)
@@ -228,7 +392,7 @@ export struct WpSearchTab {
       if (this.suggestions.length === 0) {
         Text('按下回车以搜索“' + this.keyword + '”')
           .fontSize(13)
-          .fontColor($r('app.color.wp_text_tertiary'))
+          .fontColor($r('sys.color.font_secondary'))
           .width('100%')
           .padding({ top: 22, bottom: 22 })
           .textAlign(TextAlign.Center)
@@ -241,23 +405,23 @@ export struct WpSearchTab {
               .height(38)
               .borderRadius(8)
               .objectFit(ImageFit.Cover)
-              .backgroundColor($r('app.color.wp_skeleton'))
+              .backgroundColor($r('sys.color.comp_background_tertiary'))
           } else {
             Text('⌕')
               .fontSize(14)
-              .fontColor($r('app.color.wp_text_tertiary'))
+              .fontColor($r('sys.color.font_tertiary'))
               .width(38)
               .height(38)
               .textAlign(TextAlign.Center)
-              .backgroundColor($r('app.color.wp_chip_bg'))
+              .backgroundColor($r('sys.color.comp_background_tertiary'))
               .borderRadius(8)
           }
           Column({ space: 2 }) {
             this.richText(item.title, 15, false, 1)
             if (item.description !== undefined && item.description.length > 0) {
-              Text(item.description)
+              Text(this.locText(item.description))
                 .fontSize(12)
-                .fontColor($r('app.color.wp_text_tertiary'))
+                .fontColor($r('sys.color.font_secondary'))
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
@@ -282,7 +446,7 @@ export struct WpSearchTab {
         LoadingProgress().width(36).height(36).color($r('app.color.wp_brand'))
         Text('正在搜索…')
           .fontSize(13)
-          .fontColor($r('app.color.wp_text_tertiary'))
+          .fontColor($r('sys.color.font_secondary'))
       }
       .width('100%')
       .padding({ top: 60 })
@@ -293,7 +457,7 @@ export struct WpSearchTab {
         icon: 'search'
       })
     } else {
-      List() {
+      List({ scroller: this.resultsScroll }) {
         ForEach(this.results, (item: WpQueryPage) => {
           ListItem() {
             Row({ space: 12 }) {
@@ -303,12 +467,12 @@ export struct WpSearchTab {
                   .height(56)
                   .borderRadius(10)
                   .objectFit(ImageFit.Cover)
-                  .backgroundColor($r('app.color.wp_skeleton'))
+                  .backgroundColor($r('sys.color.comp_background_tertiary'))
               }
               Column({ space: 4 }) {
                 this.richText(item.title, 16, true, 1)
                 if (item.description !== undefined && item.description.length > 0) {
-                  this.richText(item.description, 13, false, 2)
+                  this.richText(this.locText(item.description), 13, false, 2)
                 }
               }
               .alignItems(HorizontalAlign.Start)
@@ -330,7 +494,15 @@ export struct WpSearchTab {
       .onTouch((event: TouchEvent) => {
           WpScroll.track(event);
         })
-      .divider({ strokeWidth: 1, color: $r('app.color.wp_divider'), startMargin: 68 })
+      .onScroll((offset: number, state: ScrollState) => {
+        let y: number = offset;
+        try {
+          y = this.resultsScroll.currentOffset().yOffset;
+        } catch (e) {
+        }
+        WpScroll.headSolid(y > 6);
+      })
+      .divider({ strokeWidth: 1, color: $r('sys.color.comp_divider'), startMargin: 68 })
     }
   }
 
@@ -353,7 +525,7 @@ export struct WpSearchTab {
     .width('100%')
     .height('100%')
     .padding({ left: 16, right: 16 })
-    .backgroundColor($r('app.color.wp_bg'))
+    .backgroundColor($r('sys.color.background_primary'))
   }
 }
 

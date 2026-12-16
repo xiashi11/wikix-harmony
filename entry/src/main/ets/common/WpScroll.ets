@@ -8,11 +8,28 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 export class WpScroll {
   private static startY: number = 0;
   private static tracking: boolean = false;
+  /** 大标题是否已进入实心态（内容压到标题下面时必须实心，否则文字叠在一起） */
+  private static headOn: boolean = false;
 
   static reset(): void {
     WpScroll.startY = 0;
     WpScroll.tracking = false;
     AppStorage.setOrCreate('wpTabHide', false);
+  }
+
+  /**
+   * 大标题实心开关：各页自己累计滚动量，越过阈值广播一次。
+   * 系统沉浸材质在模拟器上不采样滚动内容，标题会跟正文叠字，所以这里按滚动位置换实心底。
+   */
+  static headSolid(solid: boolean): void {
+    if (solid !== WpScroll.headOn) {
+      WpScroll.headOn = solid;
+      AppStorage.setOrCreate('wpHeadSolid', solid);
+    }
+  }
+
+  static clearHead(): void {
+    WpScroll.headSolid(false);
   }
 
   /** 只观察，不消费手势 */

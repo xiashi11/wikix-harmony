@@ -4,6 +4,8 @@ import { display, window } from '@kit.ArkUI';
 import { WpStore } from '../model/WpStore';
 import { WpApi } from '../model/WpApi';
 import { WpFont } from '../common/WpFont';
+import { WpProxy } from '../common/WpProxy';
+import { WpAuth } from '../common/WpAuth';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'WikipediaAbility';
@@ -18,15 +20,79 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('wpMotionPreset', 'standard');
     AppStorage.setOrCreate('wpHaptic', 'standard');
     AppStorage.setOrCreate('wpMaterial', 'standard');
+    AppStorage.setOrCreate('wpGlassStrength', 70);
+    AppStorage.setOrCreate('wpSmartInvert', true);
+    AppStorage.setOrCreate('wpHandOn', true);
+    AppStorage.setOrCreate('wpWifiOnly', false);
+    AppStorage.setOrCreate('wpImagesOn', true);
+    AppStorage.setOrCreate('wpMatRev', 0);
     AppStorage.setOrCreate('wpSavedRev', 0);
     AppStorage.setOrCreate('wpHistoryRev', 0);
     AppStorage.setOrCreate('wpQueryRev', 0);
+    AppStorage.setOrCreate('wpSearchFocusReq', 0);
+    AppStorage.setOrCreate('wpSearchSeed', '');
     AppStorage.setOrCreate('wpDark', false);
     AppStorage.setOrCreate('wpTopInset', 0);
     AppStorage.setOrCreate('wpBottomInset', 0);
     AppStorage.setOrCreate('wpDeepLink', '');
+    AppStorage.setOrCreate('wpRoute', '');
+    AppStorage.setOrCreate('wpCurrentArticle', '');
     WpFont.init(this.context.config.fontSizeScale);
+    this.consumeRoute(want);
+    this.consumeContinuation(want, launchParam);
     this.consumeDeepLink(want);
+  }
+
+  /** 图标长按快捷方式：parameters.wpRoute = search / nearby / saved / notifications */
+  private consumeRoute(want: Want): void {
+    const params: Record<string, Object> | undefined = want.parameters;
+    if (params === undefined) {
+      return;
+    }
+    const route: Object | undefined = params['wpRoute'];
+    if (route === undefined || typeof route !== 'string') {
+      return;
+    }
+    const value: string = route as string;
+    if (value.length === 0) {
+      return;
+    }
+    hilog.info(DOMAIN, TAG, 'shortcut route: %{public}s', value);
+    AppStorage.setOrCreate('wpRoute', value);
+  }
+
+  /**
+   * 应用接续（C5）：对端拉起本应用前会问这里要数据，
+   * 把手上正在读的条目塞进 wantParam，目标设备 onCreate 里接着打开。
+   */
+  onContinue(wantParam: Record<string, Object>): AbilityConstant.OnContinueResult {
+    const cur: string = AppStorage.get<string>('wpCurrentArticle') ?? '';
+    if (cur.length > 0) {
+      wantParam['wpContinueArticle'] = cur;
+      hilog.info(DOMAIN, TAG, 'onContinue carried %{public}s', cur);
+    }
+    return AbilityConstant.OnContinueResult.AGREE;
+  }
+
+  /** 被接续拉起：launchReason = CONTINUATION 时直接打开传过来的条目 */
+  private consumeContinuation(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    if (launchParam.launchReason !== AbilityConstant.LaunchReason.CONTINUATION) {
+      return;
+    }
+    const params: Record<string, Object> | undefined = want.parameters;
+    if (params === undefined) {
+      return;
+    }
+    const carried: Object | undefined = params['wpContinueArticle'];
+    if (carried === undefined || typeof carried !== 'string') {
+      return;
+    }
+    const raw: string = carried as string;
+    if (raw.length === 0) {
+      return;
+    }
+    hilog.info(DOMAIN, TAG, 'continued with %{public}s', raw);
+    AppStorage.setOrCreate('wpDeepLink', raw);
   }
 
   /** wikipedia://article?title=Foo&lang=zh / wikipedia://wiki/Foo?lang=zh */
@@ -80,6 +146,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.consumeContinuation(want, launchParam);
+    this.consumeRoute(want);
     this.consumeDeepLink(want);
   }
 
@@ -131,13 +199,28 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate('wpVariant', WpStore.variant);
       AppStorage.setOrCreate('wpFontScale', WpStore.fontScale);
       AppStorage.setOrCreate('wpShowImages', WpStore.showImages);
+      AppStorage.setOrCreate('wpImageDim', WpStore.imageDim);
+      AppStorage.setOrCreate('wpExploreOrder', WpStore.exploreOrder);
+      AppStorage.setOrCreate('wpExploreHidden', WpStore.exploreHidden);
       AppStorage.setOrCreate('wpMotionPreset', WpStore.motionPreset);
       AppStorage.setOrCreate('wpHaptic', WpStore.haptic);
       AppStorage.setOrCreate('wpMaterial', WpStore.material);
+      AppStorage.setOrCreate('wpMatHeader', WpStore.matHeader);
+      AppStorage.setOrCreate('wpMatBar', WpStore.matBar);
+      AppStorage.setOrCreate('wpMatSheet', WpStore.matSheet);
+      AppStorage.setOrCreate('wpMatDialog', WpStore.matDialog);
+      AppStorage.setOrCreate('wpGlassStrength', WpStore.glassStrength);
+      AppStorage.setOrCreate('wpSmartInvert', WpStore.smartInvert);
+      AppStorage.setOrCreate('wpHandOn', WpStore.handOn);
+      AppStorage.setOrCreate('wpWifiOnly', WpStore.wifiOnlyImages);
+      WpStore.refreshImages();
       AppStorage.setOrCreate('wpApiBase', WpStore.apiBase);
       AppStorage.setOrCreate('wpOnboarded', WpStore.onboarded);
       WpApi.overrideBase = WpStore.apiBase;
       WpStore.applyTheme(WpStore.theme);
+      // 账号会话在启动时先读进内存：更多页、条目页的「监视」状态都靠它
+      WpAuth.load();
+      AppStorage.setOrCreate('wpAuthUser', WpAuth.user);
       this.syncDarkMode();
       windowStage.loadContent('pages/MainPage', (err) => {
         if (err.code) {
@@ -161,6 +244,12 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     this.syncDarkMode();
+    // 回前台时网络可能已经从移动数据切到 Wi‑Fi，「仅 Wi‑Fi」开关要重新结算
+    WpStore.refreshImages();
+    // setAppHttpProxy 是进程级的，进程被杀后要重新装一次代理，否则首屏全是加载失败
+    if (WpStore.proxyEnable) {
+      WpProxy.apply(true, WpStore.proxyHost, WpStore.proxyPort);
+    }
   }
 
   onDestroy(): void {

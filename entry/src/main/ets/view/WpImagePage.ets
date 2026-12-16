@@ -134,7 +134,15 @@ export struct WpImagePage {
           }
           .index(this.startIndex)
           .loop(this.gallery.length > 1)
-          .indicator(this.gallery.length > 1)
+          .indicator(new DotIndicator()
+            .itemWidth(6)
+            .itemHeight(6)
+            .selectedItemWidth(18)
+            .selectedItemHeight(6)
+            .color('#59FFFFFF')
+            .selectedColor('#FFFFFF')
+            .maxDisplayCount(9)
+            .bottom(8))
           .onChange((idx: number) => {
             this.current = idx;
             this.imageUrl = this.gallery[idx];
@@ -227,6 +235,12 @@ export struct WpImagePage {
         }
       })
     }
+    .onShown(() => {
+      AppStorage.setOrCreate('wpDetailOpen', true);
+    })
+    .onHidden(() => {
+      AppStorage.setOrCreate('wpDetailOpen', false);
+    })
     .systemTransition(NavigationSystemTransitionType.FADE)
     .hideTitleBar(true)
     .backgroundColor(Color.Black)

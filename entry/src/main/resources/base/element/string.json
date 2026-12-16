@@ -21,12 +21,56 @@
       "value": "用于检索你周边的维基百科条目"
     },
     {
+      "name": "mic_reason",
+      "value": "用于语音搜索，把说的话转成检索词"
+    },
+    {
       "name": "form_display_name",
       "value": "每日精选"
     },
     {
       "name": "form_desc",
       "value": "维基百科每日精选入口"
+    },
+    {
+      "name": "form_otd_name",
+      "value": "历史上的今天"
+    },
+    {
+      "name": "form_otd_desc",
+      "value": "这一天在历史上发生过什么"
+    },
+    {
+      "name": "form_random_name",
+      "value": "随机条目"
+    },
+    {
+      "name": "form_random_desc",
+      "value": "随手翻一条维基百科"
+    },
+    {
+      "name": "form_challenge_name",
+      "value": "阅读挑战"
+    },
+    {
+      "name": "form_challenge_desc",
+      "value": "本周读了几条，离目标还差多少"
+    },
+    {
+      "name": "shortcut_search",
+      "value": "搜索条目"
+    },
+    {
+      "name": "shortcut_nearby",
+      "value": "附近条目"
+    },
+    {
+      "name": "shortcut_saved",
+      "value": "阅读列表"
+    },
+    {
+      "name": "shortcut_notify",
+      "value": "通知"
     }
   ]
 }

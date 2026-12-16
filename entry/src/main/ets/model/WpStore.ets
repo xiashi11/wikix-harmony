@@ -2,19 +2,47 @@ import { preferences } from '@kit.ArkData';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { WpHistoryEntry, WpLanguage, WpSavedEntry, WpSavedList } from './WpModels';
+import { WpHistoryEntry, WpInterest, WpLanguage, WpPageSize, WpReadLogEntry, WpRecState, WpSavedEntry, WpSavedList, WpSyncRow, WpTabEntry } from './WpModels';
+import { WpProxy } from '../common/WpProxy';
+import { WpNet } from '../common/WpNet';
 
 const WP_STORE_TAG: string = 'WpStore';
 const WP_STORE_NAME: string = 'wikipedia_store';
 const WP_DEFAULT_LIST_ID: string = 'default';
+const WP_BLOCKED_KEY: string = 'blockedSeeds';
+const WP_READ_KEY: string = 'readSeeds';
 
-/** 维基百科本地状态：语言 / 外观 / 阅读列表 / 历史 / 离线正文 */
+/** 维基百科本地状态：语言 / 外观 / 阅读列表 / 历史 / 离线正文 / 标签页 */
 export class WpStore {
   private static prefs: preferences.Preferences | null = null;
   private static ctx: common.Context | null = null;
   private static savedLists: WpSavedList[] = [];
   private static historyEntries: WpHistoryEntry[] = [];
+  /** 阅读事件日志（不去重，按时间倒序，最多 500 条）：阅读洞察按天统计靠它 */
+  private static readLog: WpReadLogEntry[] = [];
+  /** 兴趣领域（逗号分隔 id）与「是否已经问过」标记 */
+  static interestsCsv: string = '';
+  private static interestsAskedFlag: boolean = false;
+  private static savedOnboardedFlag: boolean = false;
+  /** 官方 Discover 推荐阅读列表：开关、引导、来源、数量、频率、生成结果 */
+  private static recEnabledFlag: boolean = true;
+  private static recOnboardingShownFlag: boolean = false;
+  private static recSourceValue: string = 'interests';
+  private static recCountValue: number = 5;
+  private static recFrequencyValue: string = 'weekly';
+  private static recStateValue: WpRecState = { items: [], generatedAt: 0, isNew: false };
+  /** 「推荐给你」里被用户隐藏的模块类型（persistent） */
+  private static forYouHidden: string[] = [];
+  /** 已保存条目字节数缓存（按 lang|title），用于列表行「N篇条目, X MB」 */
+  private static pageSizes: Map<string, number> = new Map<string, number>();
+  private static tabEntries: WpTabEntry[] = [];
   private static recentQueries: string[] = [];
+  /** 「不感兴趣」种子：prefs 未就绪时的内存副本 */
+  private static blockedCache: string[] = [];
+  /** 「已读」种子：推荐栏正向反馈，已读的不再重复推 */
+  private static readCache: string[] = [];
+  /** 标签页上限，超出关最早的 */
+  static readonly TAB_LIMIT: number = 16;
   /** 离线正文索引：不要求条目已收藏，独立持久化 */
   private static offlineItems: WpOfflineItem[] = [];
 
@@ -32,10 +60,32 @@ export class WpStore {
   static haptic: string = 'standard';
   /** 界面材质档位：thin / standard / thick */
   static material: string = 'standard';
+  /** 分面材质：auto 跟随全局；header 标题栏 / bar 底部页签 / sheet 面板 / dialog 浮层 */
+  static matHeader: string = 'auto';
+  static matBar: string = 'auto';
+  static matSheet: string = 'auto';
+  static matDialog: string = 'auto';
+  /** 沉浸光感强度 0–100：控制点光源、流光与按压反馈的强弱 */
+  static glassStrength: number = 70;
+  /** 智能反色：薄档材质下由系统按背景自动取反色（厚档不生效，避免文字发灰） */
+  static smartInvert: boolean = true;
+  /** 智感握姿：悬浮胶囊跟随握持手左右贴靠 */
+  static handOn: boolean = true;
+  /** 仅 Wi‑Fi 加载图片 */
+  static wifiOnlyImages: boolean = false;
   static dark: boolean = false;
   static apiBase: string = '';
+  /** 应用级 HTTP 代理：受限网络/模拟器下把请求交给本机代理 */
+  static proxyEnable: boolean = false;
+  static proxyHost: string = '127.0.0.1';
+  static proxyPort: number = 7897;
   /** 是否已完成首启引导 */
   static onboarded: boolean = false;
+  /** 夜间图片调暗 */
+  static imageDim: boolean = false;
+  /** 探索页分区顺序与隐藏项（csv，键见 WpExploreTab） */
+  static exploreOrder: string = 'featured,news,onthisday,picture,mostread';
+  static exploreHidden: string = '';
 
   static async init(ctx: common.Context): Promise<void> {
     WpStore.ctx = ctx;
@@ -50,13 +100,41 @@ export class WpStore {
       WpStore.motionPreset = await WpStore.readString('motionPreset', 'standard');
       WpStore.haptic = await WpStore.readString('haptic', 'standard');
       WpStore.material = await WpStore.readString('material', 'standard');
+      WpStore.matHeader = await WpStore.readString('matHeader', 'auto');
+      WpStore.matBar = await WpStore.readString('matBar', 'auto');
+      WpStore.matSheet = await WpStore.readString('matSheet', 'auto');
+      WpStore.matDialog = await WpStore.readString('matDialog', 'auto');
+      WpStore.glassStrength = await WpStore.readNumber('glassStrength', 70);
+      WpStore.smartInvert = await WpStore.readBoolean('smartInvert', true);
+      WpStore.handOn = await WpStore.readBoolean('handOn', true);
+      WpStore.wifiOnlyImages = await WpStore.readBoolean('wifiOnlyImages', false);
       WpStore.apiBase = await WpStore.readString('apiBase', '');
+      WpStore.proxyEnable = await WpStore.readBoolean('proxyEnable', false);
+      WpStore.proxyHost = await WpStore.readString('proxyHost', '127.0.0.1');
+      WpStore.proxyPort = await WpStore.readNumber('proxyPort', 7897);
       WpStore.onboarded = await WpStore.readBoolean('onboarded', false);
+      WpStore.imageDim = await WpStore.readBoolean('imageDim', false);
+      WpStore.exploreOrder = await WpStore.readString('exploreOrder', 'featured,news,onthisday,picture,mostread');
+      WpStore.exploreHidden = await WpStore.readString('exploreHidden', '');
       const listsRaw: string = await WpStore.readString('savedLists', '[]');
       const historyRaw: string = await WpStore.readString('history', '[]');
       const queryRaw: string = await WpStore.readString('queries', '[]');
       WpStore.savedLists = WpStore.parseLists(listsRaw);
       WpStore.historyEntries = WpStore.parseHistory(historyRaw);
+      WpStore.readLog = WpStore.parseReadLog(await WpStore.readString('readLog', '[]'));
+      WpStore.interestsCsv = await WpStore.readString('interests', '');
+      WpStore.interestsAskedFlag = await WpStore.readBoolean('interestsAsked', false);
+      WpStore.savedOnboardedFlag = await WpStore.readBoolean('savedOnboarded', false);
+      WpStore.recEnabledFlag = await WpStore.readBoolean('recEnabled', true);
+      WpStore.recOnboardingShownFlag = await WpStore.readBoolean('recOnboardingShown', false);
+      WpStore.recSourceValue = await WpStore.readString('recSource', 'interests');
+      WpStore.recCountValue = await WpStore.readNumber('recCount', 5);
+      WpStore.recFrequencyValue = await WpStore.readString('recFrequency', 'weekly');
+      WpStore.recStateValue = WpStore.parseRecState(await WpStore.readString('recState', ''));
+      const hiddenRaw: string = await WpStore.readString('forYouHidden', '');
+      WpStore.forYouHidden = hiddenRaw.length > 0 ? hiddenRaw.split('\u0001') : [];
+      WpStore.pageSizes = WpStore.parsePageSizes(await WpStore.readString('pageSizes', '[]'));
+      WpStore.tabEntries = WpStore.parseTabs(await WpStore.readString('tabs', '[]'));
       WpStore.recentQueries = WpStore.parseQueries(queryRaw);
       const offlineRaw: string = await WpStore.readString('offlineIndex', '[]');
       WpStore.offlineItems = WpStore.parseOffline(offlineRaw);
@@ -69,6 +147,11 @@ export class WpStore {
       }
       WpStore.offlineItems = alive;
       WpStore.ensureDefaultList();
+      await WpStore.sweepStaleTabs();
+      WpStore.refreshImages();
+      if (WpStore.proxyEnable) {
+        await WpProxy.apply(true, WpStore.proxyHost, WpStore.proxyPort);
+      }
     } catch (err) {
       hilog.error(0x0101, WP_STORE_TAG, 'init failed %{public}s', JSON.stringify(err));
     }
@@ -98,9 +181,52 @@ export class WpStore {
     return value as boolean;
   }
 
+  /** 账号态（登录 cookie、用户名、同步时间戳）用的原样存取：不在 init 里预读，用到再取 */
+  static readRaw(key: string, fallback: string): string {
+    if (WpStore.prefs === null) {
+      return fallback;
+    }
+    const value: preferences.ValueType = WpStore.prefs.getSync(key, fallback);
+    return value as string;
+  }
+
+  /** 同步读一个字符串（供构建期/首帧直接用，如上次同步时间） */
+  static readStringSync(key: string, fallback: string): string {
+    if (WpStore.prefs === null) {
+      return fallback;
+    }
+    try {
+      const value: preferences.ValueType = WpStore.prefs.getSync(key, fallback);
+      return value as string;
+    } catch (err) {
+      return fallback;
+    }
+  }
+
+  static async writeRaw(key: string, value: string): Promise<void> {
+    if (WpStore.prefs === null) {
+      return;
+    }
+    await WpStore.prefs.put(key, value);
+    await WpStore.prefs.flush();
+  }
+
   private static parseLists(raw: string): WpSavedList[] {
     try {
       const list: WpSavedList[] = JSON.parse(raw) as WpSavedList[];
+      // 旧版同步用 Date.now() 当 id，同一毫秒建的多个列表 id 会撞车，
+      // 撞车的 id 会让 ForEach 的 key 重复、列表只渲染一部分，这里就地修正。
+      const seen: Set<string> = new Set<string>();
+      for (let i = 0; i < list.length; i++) {
+        const one: WpSavedList = list[i];
+        if (one.id === undefined || one.id.length === 0 || seen.has(one.id)) {
+          one.id = 'list_' + Date.now().toString() + '_' + i.toString();
+        }
+        seen.add(one.id);
+        if (one.entries === undefined) {
+          one.entries = [];
+        }
+      }
       return list;
     } catch (err) {
       return [];
@@ -111,6 +237,36 @@ export class WpStore {
     try {
       const list: WpHistoryEntry[] = JSON.parse(raw) as WpHistoryEntry[];
       return list;
+    } catch (err) {
+      return [];
+    }
+  }
+
+  private static parseReadLog(raw: string): WpReadLogEntry[] {
+    try {
+      const list: WpReadLogEntry[] = JSON.parse(raw) as WpReadLogEntry[];
+      const out: WpReadLogEntry[] = [];
+      for (const it of list) {
+        if (it !== null && it.title !== undefined && it.title.length > 0) {
+          out.push(it);
+        }
+      }
+      return out;
+    } catch (err) {
+      return [];
+    }
+  }
+
+  private static parseTabs(raw: string): WpTabEntry[] {
+    try {
+      const list: WpTabEntry[] = JSON.parse(raw) as WpTabEntry[];
+      const out: WpTabEntry[] = [];
+      for (const it of list) {
+        if (it !== null && it.title !== undefined && it.title.length > 0) {
+          out.push(it);
+        }
+      }
+      return out;
     } catch (err) {
       return [];
     }
@@ -164,6 +320,592 @@ export class WpStore {
     await WpStore.prefs.put('history', JSON.stringify(WpStore.historyEntries));
     await WpStore.prefs.flush();
     AppStorage.setOrCreate('wpHistoryRev', Date.now());
+  }
+
+  private static async persistReadLog(): Promise<void> {
+    if (WpStore.prefs === null) {
+      return;
+    }
+    await WpStore.prefs.put('readLog', JSON.stringify(WpStore.readLog));
+    await WpStore.prefs.flush();
+  }
+
+  private static async persistTabs(): Promise<void> {    if (WpStore.prefs === null) {
+      return;
+    }
+    await WpStore.prefs.put('tabs', JSON.stringify(WpStore.tabEntries));
+    await WpStore.prefs.flush();
+    AppStorage.setOrCreate('wpTabsRev', Date.now());
+  }
+
+  // ---------- 标签页 ----------
+
+  /**
+   * 一次性清理修复前留下的假标签：历史上的今日曾把「1995年」当条目开标签。
+   * 用偏好门闩只跑一次，避免以后误删用户真的打开的年份条目。
+   */
+  private static async sweepStaleTabs(): Promise<void> {
+    if (WpStore.prefs === null) {
+      return;
+    }
+    const done: boolean = await WpStore.readBoolean('tabsSwept', false);
+    if (done) {
+      return;
+    }
+    const kept: WpTabEntry[] = [];
+    for (const it of WpStore.tabEntries) {
+      const bareYear: boolean = /^\d{3,4}\s*年?$/.test(it.title.trim());
+      if (!bareYear) {
+        kept.push(it);
+      }
+    }
+    const removed: number = WpStore.tabEntries.length - kept.length;
+    WpStore.tabEntries = kept;
+    await WpStore.prefs.put('tabsSwept', true);
+    if (removed > 0) {
+      await WpStore.persistTabs();
+      hilog.info(0x0101, WP_STORE_TAG, 'swept %{public}d stale tabs', removed);
+    } else {
+      await WpStore.prefs.flush();
+    }
+  }
+
+  static getTabs(): WpTabEntry[] {
+    return WpStore.tabEntries;
+  }
+
+  static tabCount(): number {
+    const count: number = WpStore.tabEntries.length;
+    return count > 0 ? count : 1;
+  }
+
+  /** 当前激活标签：lang|title，空串表示没有 */
+  static activeTabKey(): string {
+    const value: string | undefined = AppStorage.get<string>('wpTabActive');
+    return value === undefined ? '' : value;
+  }
+
+  static tabKeyOf(lang: string, title: string): string {
+    return lang + '|' + title;
+  }
+
+  /** 打开条目：已有同名标签就切过去，没有就新开在最前 */
+  static async openTab(lang: string, title: string, description: string, thumb: string): Promise<void> {
+    const key: string = WpStore.tabKeyOf(lang, title);
+    for (let i = 0; i < WpStore.tabEntries.length; i++) {
+      if (WpStore.tabKeyOf(WpStore.tabEntries[i].lang, WpStore.tabEntries[i].title) === key) {
+        WpStore.tabEntries[i].description = description;
+        if (thumb.length > 0) {
+          WpStore.tabEntries[i].thumb = thumb;
+        }
+        AppStorage.setOrCreate('wpTabActive', key);
+        await WpStore.persistTabs();
+        return;
+      }
+    }
+    const entry: WpTabEntry = {
+      title: title,
+      lang: lang,
+      description: description,
+      thumb: thumb,
+      openedAt: Date.now()
+    };
+    WpStore.tabEntries.unshift(entry);
+    while (WpStore.tabEntries.length > WpStore.TAB_LIMIT) {
+      WpStore.tabEntries.pop();
+    }
+    AppStorage.setOrCreate('wpTabActive', key);
+    await WpStore.persistTabs();
+  }
+
+  static async closeTab(lang: string, title: string): Promise<void> {
+    const kept: WpTabEntry[] = [];
+    for (let i = 0; i < WpStore.tabEntries.length; i++) {
+      const item: WpTabEntry = WpStore.tabEntries[i];
+      if (!(item.lang === lang && item.title === title)) {
+        kept.push(item);
+      }
+    }
+    WpStore.tabEntries = kept;
+    if (WpStore.activeTabKey() === WpStore.tabKeyOf(lang, title)) {
+      const next: string = kept.length > 0 ? WpStore.tabKeyOf(kept[0].lang, kept[0].title) : '';
+      AppStorage.setOrCreate('wpTabActive', next);
+    }
+    await WpStore.persistTabs();
+  }
+
+  static async clearTabs(): Promise<void> {
+    WpStore.tabEntries = [];
+    AppStorage.setOrCreate('wpTabActive', '');
+    await WpStore.persistTabs();
+  }
+
+  /** 标签上次的滚动位置；切回同一标签时用它接着看 */
+  static tabScrollOf(lang: string, title: string): number {
+    const key: string = WpStore.tabKeyOf(lang, title);
+    for (let i = 0; i < WpStore.tabEntries.length; i++) {
+      const t: WpTabEntry = WpStore.tabEntries[i];
+      if (WpStore.tabKeyOf(t.lang, t.title) === key) {
+        return t.scrollTop === undefined ? 0 : t.scrollTop;
+      }
+    }
+    return 0;
+  }
+
+  static setTabScroll(lang: string, title: string, top: number): void {
+    const key: string = WpStore.tabKeyOf(lang, title);
+    for (let i = 0; i < WpStore.tabEntries.length; i++) {
+      const t: WpTabEntry = WpStore.tabEntries[i];
+      if (WpStore.tabKeyOf(t.lang, t.title) === key) {
+        t.scrollTop = top < 0 ? 0 : top;
+        return;
+      }
+    }
+  }
+
+  /** 推荐栏里「不感兴趣」的条目：只影响推荐种子，不动浏览历史 */
+  static blockedSeeds(): string[] {
+    if (WpStore.prefs === null) {
+      return WpStore.blockedCache;
+    }
+    const raw: string | undefined = WpStore.prefs.getSync(WP_BLOCKED_KEY, '') as string | undefined;
+    if (raw === undefined || raw === null || raw.length === 0) {
+      return WpStore.blockedCache;
+    }
+    const parts: string[] = raw.split('\u0001');
+    WpStore.blockedCache = parts;
+    return parts;
+  }
+
+  // ---------- 兴趣领域（探索页「推荐给你」的种子来源） ----------
+
+  /** 八个领域，每个给 3 个经典条目当种子；种子按当前内容语言做本地化后取 related */
+  static interestCatalog(): WpInterest[] {
+    const list: WpInterest[] = [
+      { id: 'history', label: '历史', seeds: ['明朝', '丝绸之路', '罗马帝国'] },
+      { id: 'science', label: '科学', seeds: ['物理学', 'DNA', '量子力学'] },
+      { id: 'tech', label: '技术', seeds: ['互联网', '蒸汽机', '半导体'] },
+      { id: 'art', label: '艺术', seeds: ['文艺复兴', '油画', '路德维希·范·贝多芬'] },
+      { id: 'geo', label: '地理', seeds: ['长江', '喜马拉雅山脉', '撒哈拉沙漠'] },
+      { id: 'people', label: '人物', seeds: ['阿尔伯特·爱因斯坦', '李白', '玛丽·居里'] },
+      { id: 'nature', label: '自然', seeds: ['大熊猫', '珊瑚礁', '亚马孙雨林'] },
+      { id: 'sport', label: '体育', seeds: ['奥林匹克运动会', '足球', '马拉松'] }
+    ];
+    return list;
+  }
+
+  static interests(): string[] {
+    if (WpStore.interestsCsv.length === 0) {
+      return [];
+    }
+    return WpStore.interestsCsv.split(',');
+  }
+
+  static async setInterests(ids: string[]): Promise<void> {
+    WpStore.interestsCsv = ids.join(',');
+    AppStorage.setOrCreate('wpInterests', WpStore.interestsCsv);
+    if (WpStore.prefs === null) {
+      return;
+    }
+    try {
+      await WpStore.prefs.put('interests', WpStore.interestsCsv);
+      await WpStore.prefs.flush();
+    } catch (err) {
+      hilog.error(0x0101, WP_STORE_TAG, 'setInterests failed');
+    }
+  }
+
+  /** 按勾选的领域取种子，最多 3 个（每个领域出一个） */
+  static interestSeeds(): string[] {
+    const picked: string[] = WpStore.interests();
+    const out: string[] = [];
+    const cat: WpInterest[] = WpStore.interestCatalog();
+    for (let i = 0; i < picked.length && out.length < 3; i++) {
+      for (let j = 0; j < cat.length; j++) {
+        if (cat[j].id === picked[i] && cat[j].seeds.length > 0) {
+          out.push(cat[j].seeds[0]);
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  static interestsAsked(): boolean {
+    return WpStore.interestsAskedFlag;
+  }
+
+  static async markInterestsAsked(): Promise<void> {
+    WpStore.interestsAskedFlag = true;
+    if (WpStore.prefs === null) {
+      return;
+    }
+    try {
+      await WpStore.prefs.put('interestsAsked', true);
+      await WpStore.prefs.flush();
+    } catch (err) {
+      hilog.error(0x0101, WP_STORE_TAG, 'markInterestsAsked failed');
+    }
+  }
+
+  /** 已保存页「探索专为您挑选的条目」引导卡是否已被关掉 */
+  static savedOnboarded(): boolean {
+    return WpStore.savedOnboardedFlag;
+  }
+
+  static async markSavedOnboarded(): Promise<void> {
+    WpStore.savedOnboardedFlag = true;
+    if (WpStore.prefs === null) {
+      return;
+    }
+    try {
+      await WpStore.prefs.put('savedOnboarded', true);
+      await WpStore.prefs.flush();
+    } catch (err) {
+      hilog.error(0x0101, WP_STORE_TAG, 'markSavedOnboarded failed');
+    }
+  }
+
+  private static parseRecState(raw: string): WpRecState {
+    try {
+      if (raw.length === 0) {
+        return { items: [], generatedAt: 0, isNew: false };
+      }
+      const st: WpRecState = JSON.parse(raw) as WpRecState;
+      if (st.items === undefined) {
+        st.items = [];
+      }
+      return st;
+    } catch (err) {
+      return { items: [], generatedAt: 0, isNew: false };
+    }
+  }
+
+  private static parsePageSizes(raw: string): Map<string, number> {
+    const map: Map<string, number> = new Map<string, number>();
+    try {
+      const list: WpPageSize[] = JSON.parse(raw) as WpPageSize[];
+      for (let i = 0; i < list.length; i++) {
+        if (list[i] !== null && list[i].k !== undefined) {
+          map.set(list[i].k, list[i].v);
+        }
+      }
+    } catch (err) {
+    }
+    return map;
+  }
+
+  private static async persistRec(): Promise<void> {
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put('recState', JSON.stringify(WpStore.recStateValue));
+      await WpStore.prefs.flush();
+    }
+    AppStorage.setOrCreate('wpRecRev', Date.now());
+  }
+
+  private static async putBool(key: string, value: boolean): Promise<void> {
+    if (WpStore.prefs === null) {
+      return;
+    }
+    await WpStore.prefs.put(key, value);
+    await WpStore.prefs.flush();
+  }
+
+  /** Discover 推荐阅读列表是否开启 */
+  static recEnabled(): boolean {
+    return WpStore.recEnabledFlag;
+  }
+
+  static async setRecEnabled(enabled: boolean): Promise<void> {
+    WpStore.recEnabledFlag = enabled;
+    AppStorage.setOrCreate('wpRecRev', Date.now());
+    if (enabled && WpStore.recStateValue.items.length === 0) {
+      // 官方：重新打开时若还没有推荐页，重新走一次引导
+      WpStore.recOnboardingShownFlag = false;
+      await WpStore.putBool('recOnboardingShown', false);
+    }
+    await WpStore.putBool('recEnabled', enabled);
+  }
+
+  static recOnboardingShown(): boolean {
+    return WpStore.recOnboardingShownFlag;
+  }
+
+  static async markRecOnboardingShown(): Promise<void> {
+    WpStore.recOnboardingShownFlag = true;
+    await WpStore.putBool('recOnboardingShown', true);
+  }
+
+  static recSource(): string {
+    return WpStore.recSourceValue;
+  }
+
+  static async setRecSource(source: string): Promise<void> {
+    WpStore.recSourceValue = source;
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put('recSource', source);
+      await WpStore.prefs.flush();
+    }
+  }
+
+  static recCount(): number {
+    return WpStore.recCountValue;
+  }
+
+  static async setRecCount(count: number): Promise<void> {
+    const c: number = Math.max(1, Math.min(20, Math.round(count)));
+    if (c !== WpStore.recCountValue) {
+      WpStore.recStateValue.generatedAt = 0;
+    }
+    WpStore.recCountValue = c;
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put('recCount', c);
+      await WpStore.prefs.flush();
+    }
+  }
+
+  static recFrequency(): string {
+    return WpStore.recFrequencyValue;
+  }
+
+  static async setRecFrequency(freq: string): Promise<void> {
+    WpStore.recFrequencyValue = freq;
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put('recFrequency', freq);
+      await WpStore.prefs.flush();
+    }
+  }
+
+  static getRecState(): WpRecState {
+    return WpStore.recStateValue;
+  }
+
+  static async setRecState(items: WpSavedEntry[], isNew: boolean): Promise<void> {
+    WpStore.recStateValue = { items: items, generatedAt: Date.now(), isNew: isNew };
+    await WpStore.persistRec();
+  }
+
+  static async markRecSeen(): Promise<void> {
+    if (!WpStore.recStateValue.isNew) {
+      return;
+    }
+    WpStore.recStateValue.isNew = false;
+    await WpStore.persistRec();
+  }
+
+  /** 按更新频率判断是否该重新生成（daily / weekly / monthly） */
+  static recDue(now: number): boolean {
+    const st: WpRecState = WpStore.recStateValue;
+    if (!WpStore.recEnabledFlag || st.items.length === 0 || st.generatedAt <= 0) {
+      return false;
+    }
+    let span: number = 7 * 86400000;
+    if (WpStore.recFrequencyValue === 'daily') {
+      span = 86400000;
+    } else if (WpStore.recFrequencyValue === 'monthly') {
+      span = 30 * 86400000;
+    }
+    return now - st.generatedAt >= span;
+  }
+
+  static forYouHiddenModules(): string[] {
+    return WpStore.forYouHidden;
+  }
+
+  static async hideForYouModule(key: string): Promise<void> {
+    if (key.length === 0 || WpStore.forYouHidden.indexOf(key) >= 0) {
+      return;
+    }
+    WpStore.forYouHidden.push(key);
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put('forYouHidden', WpStore.forYouHidden.join('\u0001'));
+      await WpStore.prefs.flush();
+    }
+  }
+
+  static pageSizeOf(lang: string, title: string): number {
+    const v: number | undefined = WpStore.pageSizes.get(lang + '|' + title);
+    return v === undefined ? 0 : v;
+  }
+
+  static async cachePageSizes(lang: string, pairs: WpPageSize[]): Promise<void> {
+    if (pairs.length === 0) {
+      return;
+    }
+    for (let i = 0; i < pairs.length; i++) {
+      WpStore.pageSizes.set(lang + '|' + pairs[i].k, pairs[i].v);
+    }
+    if (WpStore.pageSizes.size > 600) {
+      // 只留最近写入的 600 条
+      const keys: string[] = Array.from(WpStore.pageSizes.keys());
+      for (let i = 0; i < keys.length - 600; i++) {
+        WpStore.pageSizes.delete(keys[i]);
+      }
+    }
+    const out: WpPageSize[] = [];
+    WpStore.pageSizes.forEach((v: number, k: string) => {
+      out.push({ k: k, v: v } as WpPageSize);
+    });
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put('pageSizes', JSON.stringify(out));
+      await WpStore.prefs.flush();
+    }
+  }
+
+  static async blockSeed(title: string): Promise<void> {
+    if (title.length === 0) {
+      return;
+    }
+    const list: string[] = WpStore.blockedSeeds().slice();
+    if (list.indexOf(title) >= 0) {
+      return;
+    }
+    list.unshift(title);
+    while (list.length > 40) {
+      list.pop();
+    }
+    WpStore.blockedCache = list;
+    if (WpStore.prefs !== null) {
+      try {
+        await WpStore.prefs.put(WP_BLOCKED_KEY, list.join('\u0001'));
+        await WpStore.prefs.flush();
+      } catch (err) {
+        hilog.error(0x0101, WP_STORE_TAG, 'blockSeed persist failed');
+      }
+    }
+  }
+
+  /** 正向反馈「已读」：持久化到 readSeeds，推荐时据此跳过 */
+  static readSeeds(): string[] {
+    if (WpStore.prefs === null) {
+      return WpStore.readCache;
+    }
+    const raw: string | undefined = WpStore.prefs.getSync(WP_READ_KEY, '') as string | undefined;
+    if (raw === undefined || raw === null || raw.length === 0) {
+      return WpStore.readCache;
+    }
+    const parts: string[] = raw.split('\u0001');
+    WpStore.readCache = parts;
+    return parts;
+  }
+
+  static async markReadSeed(title: string): Promise<void> {
+    if (title.length === 0) {
+      return;
+    }
+    const list: string[] = WpStore.readSeeds().slice();
+    if (list.indexOf(title) >= 0) {
+      return;
+    }
+    list.unshift(title);
+    while (list.length > 60) {
+      list.pop();
+    }
+    WpStore.readCache = list;
+    if (WpStore.prefs !== null) {
+      try {
+        await WpStore.prefs.put(WP_READ_KEY, list.join('\u0001'));
+        await WpStore.prefs.flush();
+      } catch (err) {
+        hilog.error(0x0101, WP_STORE_TAG, 'markReadSeed persist failed');
+      }
+    }
+  }
+
+  /** 从账号拉回的列表并进本地同名列表（没有就新建），返回新增条目数 */
+  static mergeIntoSyncList(name: string, rows: WpSyncRow[]): number {
+    const listName: string = name.trim().length > 0 ? name.trim() : '账号同步';
+    let found: WpSavedList | null = null;
+    for (let i = 0; i < WpStore.savedLists.length; i++) {
+      if (WpStore.savedLists[i].name === listName) {
+        found = WpStore.savedLists[i];
+        break;
+      }
+    }
+    if (found === null) {
+      const made: WpSavedList = {
+        id: 'sync_' + Date.now().toString() + '_' + Math.floor(Math.random() * 100000).toString(),
+        name: listName,
+        createdAt: Date.now(),
+        entries: []
+      };
+      WpStore.savedLists.push(made);
+      found = made;
+    }
+    const list: WpSavedList = found as WpSavedList;
+    let added: number = 0;
+    for (const row of rows) {
+      const title: string = row.title.trim();
+      if (title.length === 0) {
+        continue;
+      }
+      // 只在同一个列表内去重：账号里同一条可以同时属于多个列表，跨列表去重会把列表搞残
+      let dup: boolean = false;
+      for (const it of list.entries) {
+        if (it.lang === row.lang && it.title === title) {
+          dup = true;
+          break;
+        }
+      }
+      if (dup) {
+        continue;
+      }
+      const entry: WpSavedEntry = {
+        title: title,
+        lang: row.lang,
+        description: '',
+        thumb: '',
+        savedAt: Date.now(),
+        offlinePath: ''
+      };
+      list.entries.push(entry);
+      added = added + 1;
+    }
+    if (added > 0) {
+      WpStore.persistLists();
+    }
+    return added;
+  }
+
+  /** 早期版本把账号的 default 列表按英文名拉了下来，统一并回「默认列表」，别在界面上留两个 */
+  static foldListAliases(): void {
+    let strayIdx: number = -1;
+    for (let i = 0; i < WpStore.savedLists.length; i++) {
+      if (WpStore.savedLists[i].name === 'default') {
+        strayIdx = i;
+        break;
+      }
+    }
+    if (strayIdx < 0) {
+      return;
+    }
+    let dest: WpSavedList | null = null;
+    for (let i = 0; i < WpStore.savedLists.length; i++) {
+      if (WpStore.savedLists[i].name === '默认列表') {
+        dest = WpStore.savedLists[i];
+        break;
+      }
+    }
+    if (dest === null) {
+      WpStore.savedLists[strayIdx].name = '默认列表';
+      WpStore.persistLists();
+      return;
+    }
+    const keep: WpSavedList = dest as WpSavedList;
+    for (const e of WpStore.savedLists[strayIdx].entries) {
+      let dup: boolean = false;
+      for (const it of keep.entries) {
+        if (it.lang === e.lang && it.title === e.title) {
+          dup = true;
+          break;
+        }
+      }
+      if (!dup) {
+        keep.entries.push(e);
+      }
+    }
+    WpStore.savedLists.splice(strayIdx, 1);
+    WpStore.persistLists();
   }
 
   static ensureDefaultList(): void {
@@ -222,7 +964,7 @@ export class WpStore {
 
   static async createList(name: string): Promise<void> {
     const list: WpSavedList = {
-      id: 'list_' + Date.now().toString(),
+      id: 'list_' + Date.now().toString() + '_' + Math.floor(Math.random() * 100000).toString(),
       name: name,
       createdAt: Date.now(),
       entries: []
@@ -352,11 +1094,16 @@ export class WpStore {
   }
 
   static async addHistory(lang: string, title: string, description: string, thumb: string): Promise<void> {
+    let prevChars: number = 0;
+    let prevSeconds: number = 0;
     const kept: WpHistoryEntry[] = [];
     for (let i = 0; i < WpStore.historyEntries.length; i++) {
       const item: WpHistoryEntry = WpStore.historyEntries[i];
       if (!(item.title === title && item.lang === lang)) {
         kept.push(item);
+      } else {
+        prevChars = item.chars !== undefined ? item.chars : 0;
+        prevSeconds = item.seconds !== undefined ? item.seconds : 0;
       }
     }
     kept.unshift({
@@ -364,10 +1111,62 @@ export class WpStore {
       lang: lang,
       description: description,
       thumb: thumb,
-      viewedAt: Date.now()
+      viewedAt: Date.now(),
+      chars: prevChars,
+      seconds: prevSeconds
     });
     WpStore.historyEntries = kept.length > 300 ? kept.slice(0, 300) : kept;
     await WpStore.persistHistory();
+  }
+
+  /**
+   * 结算一次阅读：把停留时长与正文字数记到对应历史条目上。
+   * 同一条目反复阅读是累加的（阅读洞察要看总量，不是最后一次）。
+   */
+  static async addReadTime(lang: string, title: string, seconds: number, chars: number): Promise<void> {
+    if (title.length === 0 || (seconds <= 0 && chars <= 0)) {
+      return;
+    }
+    // 1) 写事件日志（按天统计用）
+    const entry: WpReadLogEntry = {
+      title: title,
+      lang: lang,
+      ts: Date.now(),
+      seconds: seconds > 0 ? seconds : 0,
+      chars: chars
+    };
+    const logs: WpReadLogEntry[] = [entry];
+    for (const it of WpStore.readLog) {
+      logs.push(it);
+    }
+    WpStore.readLog = logs.length > 500 ? logs.slice(0, 500) : logs;
+    await WpStore.persistReadLog();
+    // 2) 累计到历史条目上（历史页要显示"读过多久"）
+    let hit: boolean = false;
+    for (let i = 0; i < WpStore.historyEntries.length; i++) {
+      const e: WpHistoryEntry = WpStore.historyEntries[i];
+      if (e.lang === lang && e.title === title) {
+        const s0: number = e.seconds !== undefined ? e.seconds : 0;
+        const c0: number = e.chars !== undefined ? e.chars : 0;
+        e.seconds = s0 + (seconds > 0 ? seconds : 0);
+        e.chars = c0 > 0 ? c0 : chars;
+        hit = true;
+        break;
+      }
+    }
+    if (!hit) {
+      return;
+    }
+    await WpStore.persistHistory();
+  }
+
+  static getReadLog(): WpReadLogEntry[] {
+    return WpStore.readLog;
+  }
+
+  static async clearReadLog(): Promise<void> {
+    WpStore.readLog = [];
+    await WpStore.persistReadLog();
   }
 
   static async clearHistory(): Promise<void> {
@@ -432,13 +1231,15 @@ export class WpStore {
 
   static applyTheme(mode: string): void {
     WpStore.theme = mode;
+    // 纯黑（OLED）主题：强制深色语义，同时开一个开关让页面底色压到 #000000
+    AppStorage.setOrCreate('wpBlack', mode === 'black');
     if (WpStore.ctx === null) {
       return;
     }
     let colorMode: ConfigurationConstant.ColorMode = ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
     if (mode === 'light') {
       colorMode = ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
-    } else if (mode === 'dark') {
+    } else if (mode === 'dark' || mode === 'black') {
       colorMode = ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     }
     try {
@@ -499,6 +1300,37 @@ export class WpStore {
       await WpStore.prefs.flush();
     }
     AppStorage.setOrCreate('wpShowImages', show);
+    WpStore.refreshImages();
+  }
+
+  /** 图片调暗：夜间阅读时给正文配图压一层黑，与官方 App 的 Dim images 同义 */
+  static async setImageDim(on: boolean): Promise<void> {
+    WpStore.imageDim = on;
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put('imageDim', on);
+      await WpStore.prefs.flush();
+    }
+    AppStorage.setOrCreate('wpImageDim', on);
+  }
+
+  /** 探索页分区顺序（csv）：用户在设置里调序后，首页按这个顺序排 */
+  static async setExploreOrder(order: string): Promise<void> {
+    WpStore.exploreOrder = order;
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put('exploreOrder', order);
+      await WpStore.prefs.flush();
+    }
+    AppStorage.setOrCreate('wpExploreOrder', order);
+  }
+
+  /** 探索页隐藏分区（csv）：关掉的分区不再出现在首页 */
+  static async setExploreHidden(hidden: string): Promise<void> {
+    WpStore.exploreHidden = hidden;
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put('exploreHidden', hidden);
+      await WpStore.prefs.flush();
+    }
+    AppStorage.setOrCreate('wpExploreHidden', hidden);
   }
 
   /** 动效预置切换：立即生效，所有页面下一次动画就换手感 */
@@ -529,8 +1361,109 @@ export class WpStore {
     AppStorage.setOrCreate('wpMaterial', level);
   }
 
-  static async setApiBase(base: string): Promise<void> {
-    let normalized: string = base.trim();
+  /** 分面材质：surface = header / bar / sheet / dialog，level = auto / thin / standard / thick */
+  static async setSurfaceMaterial(surface: string, level: string): Promise<void> {    let key: string = 'matHeader';
+    let storage: string = 'wpMatHeader';
+    if (surface === 'bar') {
+      WpStore.matBar = level;
+      key = 'matBar';
+      storage = 'wpMatBar';
+    } else if (surface === 'sheet') {
+      WpStore.matSheet = level;
+      key = 'matSheet';
+      storage = 'wpMatSheet';
+    } else if (surface === 'dialog') {
+      WpStore.matDialog = level;
+      key = 'matDialog';
+      storage = 'wpMatDialog';
+    } else {
+      WpStore.matHeader = level;
+    }
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put(key, level);
+      await WpStore.prefs.flush();
+    }
+    AppStorage.setOrCreate(storage, level);
+  }
+
+  /** 沉浸光感强度：写偏好并立刻刷新所有材质面（标题栏/底栏下一次重绘就换强度） */
+  static async setGlassStrength(strength: number): Promise<void> {
+    const v: number = Math.max(0, Math.min(100, Math.round(strength)));
+    WpStore.glassStrength = v;
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put('glassStrength', v);
+      await WpStore.prefs.flush();
+    }
+    AppStorage.setOrCreate('wpGlassStrength', v);
+    AppStorage.setOrCreate('wpMatRev', Date.now());
+  }
+
+  /** 智能反色：只写状态，材质面下一次重绘时按「薄档 + 强度」重新算 colorInvert */
+  static async setSmartInvert(on: boolean): Promise<void> {
+    WpStore.smartInvert = on;
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put('smartInvert', on);
+      await WpStore.prefs.flush();
+    }
+    AppStorage.setOrCreate('wpSmartInvert', on);
+    AppStorage.setOrCreate('wpMatRev', Date.now());
+  }
+
+  static async setHandOn(on: boolean): Promise<void> {    WpStore.handOn = on;
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put('handOn', on);
+      await WpStore.prefs.flush();
+    }
+    AppStorage.setOrCreate('wpHandOn', on);
+  }
+
+  /** 仅 Wi‑Fi 加载图片：只改「图片能不能出」，不动用户自己的图片总开关 */
+  static async setWifiOnlyImages(on: boolean): Promise<void> {
+    WpStore.wifiOnlyImages = on;
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put('wifiOnlyImages', on);
+      await WpStore.prefs.flush();
+    }
+    AppStorage.setOrCreate('wpWifiOnly', on);
+    WpStore.refreshImages();
+  }
+
+  /** 结算图片的实际可用状态：总开关 ∧ （未开仅 Wi‑Fi ∨ 当前在不计流量网络） */
+  static imagesAllowed(): boolean {
+    if (!WpStore.showImages) {
+      return false;
+    }
+    if (!WpStore.wifiOnlyImages) {
+      return true;
+    }
+    return WpNet.unmetered();
+  }
+
+  /** 把结算结果写进 AppStorage，正文与 HTML 构建只认 wpImagesOn */
+  static refreshImages(): void {
+    AppStorage.setOrCreate('wpImagesOn', WpStore.imagesAllowed());
+  }
+
+  /** 应用级代理：写入偏好并立刻对当前进程生效 */
+  static async setProxy(enable: boolean, host: string, port: number): Promise<boolean> {
+    const h: string = host.trim().length > 0 ? host.trim() : '127.0.0.1';
+    const p: number = port > 0 ? port : 7897;
+    WpStore.proxyEnable = enable;
+    WpStore.proxyHost = h;
+    WpStore.proxyPort = p;
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put('proxyEnable', enable);
+      await WpStore.prefs.put('proxyHost', h);
+      await WpStore.prefs.put('proxyPort', p);
+      await WpStore.prefs.flush();
+    }
+    AppStorage.setOrCreate('wpProxyEnable', enable);
+    AppStorage.setOrCreate('wpProxyHost', h);
+    AppStorage.setOrCreate('wpProxyPort', p);
+    return await WpProxy.apply(enable, h, p);
+  }
+
+  static async setApiBase(base: string): Promise<void> {    let normalized: string = base.trim();
     while (normalized.endsWith('/')) {
       normalized = normalized.substring(0, normalized.length - 1);
     }
@@ -765,6 +1698,14 @@ export class WpStore {
       }
     }
     return code;
+  }
+
+  /** 界面上的语言标签：中文标出简体/繁體，其余语言用本地名 */
+  static langLabel(code: string): string {
+    if (code === 'zh') {
+      return WpStore.variant === 'zh-tw' ? '中文 · 繁體' : '中文 · 简体';
+    }
+    return WpStore.langName(code);
   }
 }
 

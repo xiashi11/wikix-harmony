@@ -1,27 +1,34 @@
 import { webview } from '@kit.ArkWeb';
-import { display } from '@kit.ArkUI';
+import { display, curves } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { systemShare } from '@kit.ShareKit';
 import { uniformTypeDescriptor as utd } from '@kit.ArkData';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { WpApi } from '../model/WpApi';
+import { WpHttp } from '../common/WpHttp';
 import { WpStore } from '../model/WpStore';
 import { WpArticleParam, WpLangLink, WpParsePayload, WpParseSection, WpQueryPage, WpSavedList, WpSummary } from '../model/WpModels';
 import { WpFormat, WpImageParam, WpNav } from '../common/WpNav';
 import { WpHtmlBuilder } from '../common/WpHtmlBuilder';
 import { WpWebBridge } from '../common/WpWebBridge';
+
 import { WpMotion, WpHaptic } from '../common/WpMotion';
-import { WpGlassPlate, wpImmersiveStyle, wpImmersiveMaterial } from '../common/WpGlass';
+import { wpImmersiveStyle, wpImmersiveMaterial, wpBarMask, wpSurfaceLevel } from '../common/WpGlass';
 import { uiMaterial } from '@kit.ArkUI';
 import { WpBackButton, WpIcon } from '../common/WpIcon';
-import { WpBlock, WpWikiDoc, WpWikiDocParser } from '../common/WpWikiDoc';
+import { WpBlock, WpWikiDoc, WpWikiDocParser, wpDecodeText } from '../common/WpWikiDoc';
 import { WpArticleBody, WpBodyAnchor } from './WpArticleBody';
+import { WpAuth } from '../common/WpAuth';
+import { WpWiki } from '../model/WpWiki';
 
 /** 离线快照：原始正文片段 + 元信息，回放时本地重新排版 */
 interface WpOfflineSnap {
   display?: string;
   desc?: string;
   body: string;
+  /** 章节表一起存下来，离线回放时目录才不是空的 */
+  sections?: WpParseSection[];
 }
 
 @Component
@@ -30,16 +37,23 @@ export struct WpArticlePage {
   @StorageProp('wpTopInset') topInset: number = 0;
   @StorageProp('wpBottomInset') bottomInset: number = 0;
   @StorageProp('wpMaterial') materialLevel: string = 'standard';
+  @StorageProp('wpHandOn') handOn: boolean = true;
+  @StorageProp('wpGlassStrength') glassStrength: number = 70;
   @StorageProp('wpFontScale') @Watch('onReadingChanged') fontScale: number = 1.0;
-  @StorageProp('wpShowImages') @Watch('onReadingChanged') showImages: boolean = true;
+  @StorageProp('wpImagesOn') @Watch('onReadingChanged') showImages: boolean = true;
+  @StorageProp('wpImageDim') @Watch('onReadingChanged') imageDim: boolean = false;
   @StorageProp('wpDark') @Watch('onReadingChanged') dark: boolean = false;
   @StorageProp('wpReaderTheme') @Watch('onReadingChanged') readerTheme: string = 'auto';
+  /** 应用主题是纯黑时，阅读主题「跟随」要落到 black，而不是深灰 dark */
+  @StorageProp('wpBlack') @Watch('onReadingChanged') appBlack: boolean = false;
   @StorageProp('wpVariant') variant: string = 'zh-cn';
   @StorageLink('wpSavedRev') savedRev: number = 0;
   @State loading: boolean = true;
   @State failed: boolean = false;
   @State articleTitle: string = '';
   @State articleDesc: string = '';
+  /** 条目首图：正文里没有图时用它兜底，别让条目看起来是「纯文字」 */
+  @State heroImage: string = '';
   @State saved: boolean = false;
   @State showToc: boolean = false;
   @State curSection: string = '';
@@ -58,6 +72,8 @@ export struct WpArticlePage {
   @State nativeDoc: WpWikiDoc = new WpWikiDoc();
   private bodyAnchor: WpBodyAnchor = new WpBodyAnchor();
   private bodyScroller: Scroller = new Scroller();
+  /** 标题栏双击判定的上一次点击时间 */
+  private lastHeadTap: number = 0;
   /** 屏幕宽度（vp），底部工具条的命中选择靠它换算 */
   private vpW: number = 0;
   @State scrolled: boolean = false;
@@ -67,15 +83,46 @@ export struct WpArticlePage {
   /** 上一帧滚动位置，用来判断滚动方向 */
   private lastY: number = 0;
   @State pressedTool: string = '';
+  /** 阅读计时：进入本页记起点，离开时结算给阅读洞察（同一条目多次阅读累加） */
+  private readStart: number = 0;
+  private readChars: number = 0;
 
   private toolTabs: TabsController = new TabsController();
   private toolInited: boolean = false;
   @State showRef: boolean = false;
+  /** 当前条目是否已在监视列表（登录后才有意义） */
+  @State watched: boolean = false;
+  /** 编辑页保存后回来要重载正文 */
+  @StorageProp('wpReloadRev') @Watch('onReloadRev') reloadRev: number = 0;
   @State refText: string = '';
   @State showLangs: boolean = false;
   @State showLists: boolean = false;
+  /** 系统半模态：六个底部面板共用一个 sheet，靠 sheetKind 分发内容 */
+  @State sheetKind: string = '';
+  /** 链接预览（点正文里的站内链接先看摘要，再决定去不去） */
+  @State previewTitle: string = '';
+  @State previewText: string = '';
+  @State previewThumb: string = '';
+  @State previewLoading: boolean = false;
+  /** 长按选词查维基词典 */
+  @State defWord: string = '';
+  @State defText: string = '';
+  @State defLoading: boolean = false;
+  /** 右缘左滑唤目录：记住手势起点，避免正文里随手一划就弹面板 */
+  private edgeStart: number = 0;
+  /** 目录抽屉：drawerX 是抽屉相对屏右缘的位移（0=完全展开，=宽度时完全收起） */
+  @State drawerOn: boolean = false;
+  @State drawerX: number = 0;
+  private dragBase: number = 0;
+  /** 本次手势是否已判定为「拖抽屉」（否则只是正文里的随手横划，不参与） */
+  private drawDrag: boolean = false;
+  @State @Watch('onSheetOn') sheetOn: boolean = false;
+  /** 面板展开进度（0–1）：给边缘流光与顶栏联动用，系统 sheet 自己负责形变 */
+  @State sheetProg: number = 0;
   @State pickerLists: WpSavedList[] = [];
   @State currentListId: string = '';
+  /** 列表选择面板是不是「点保存」弹出来的：是的话不选直接关掉要落到默认列表 */
+  @State pickerFromSave: boolean = false;
   @State langLinks: WpLangLink[] = [];
   /** 条目内查找 */
   @State showFind: boolean = false;
@@ -84,8 +131,13 @@ export struct WpArticlePage {
   @State findAnchors: string[] = [];
   @State findPos: number = 0;
   private langCode: string = 'zh';
+  /** 正文只拿到摘要（parse 被限流/超时）：此时不允许存离线，避免存成一句话 */
+  private partialBody: boolean = false;
   private displayTitle: string = '';
   private parsedBody: string = '';
+  /** 整篇图集（按 HTML 里的出现顺序）：正文图点开后可左右翻，不再只能看一张 */
+  private galleryUrls: string[] = [];
+  private galleryCaptions: string[] = [];
   private loadedOnce: boolean = false;
   private webAttached: boolean = false;
   private controller: webview.WebviewController = new webview.WebviewController();
@@ -96,6 +148,17 @@ export struct WpArticlePage {
     if (href.length === 0) {
       return;
     }
+    const title: string = this.linkTitleOf(href);
+    if (title.length > 0) {
+      WpHaptic.tap();
+      this.openLinkPreview(title);
+    } else if (href.startsWith('http')) {
+      this.openExternal(href);
+    }
+  }
+
+  /** 正文 href → 条目名；外链返回空串。长按链接的「新标签/复制」共用这一套口径 */
+  private linkTitleOf(href: string): string {
     let h: string = href;
     const hash: number = h.indexOf('#');
     if (hash >= 0) {
@@ -104,14 +167,93 @@ export struct WpArticlePage {
     if (h.startsWith('./') || h.startsWith('/wiki/') || h.startsWith('wiki/')) {
       const idx: number = h.indexOf('/wiki/');
       const article: string = idx >= 0 ? h.substring(idx + 6) : h.replace(/^\.\//, '');
-      const title: string = decodeURIComponent(article).replace(/_/g, ' ');
-      if (title.length > 0) {
-        WpHaptic.tap();
-        WpNav.openArticle(new WpArticleParam(title, this.langCode, '', ''));
+      try {
+        return decodeURIComponent(article).replace(/_/g, ' ');
+      } catch (err) {
+        return article.replace(/_/g, ' ');
       }
-    } else if (h.startsWith('http')) {
-      this.openExternal(h);
     }
+    return '';
+  }
+
+  /** 长按链接 → 直接丢进新标签页，当前条目不动 */
+  private openLinkInNewTab(href: string): void {
+    const title: string = this.linkTitleOf(href);
+    if (title.length === 0) {
+      if (href.startsWith('http')) {
+        this.openExternal(href);
+      }
+      return;
+    }
+    // 菜单收起后再干活：在文本选择菜单回调里同步写标签文件 + 弹 toast 会把主线程顶住（实测 6s 无响应）
+    setTimeout(() => {
+      WpHaptic.tap();
+      WpStore.openTab(this.langCode, title, '', '');
+      this.getUIContext().getPromptAction().showToast({ message: '已在新标签页打开「' + title + '」' });
+    }, 120);
+  }
+
+  /** 长按链接 → 复制该链接的完整 URL */
+  private copyLinkOf(href: string): void {
+    const title: string = this.linkTitleOf(href);
+    const link: string = title.length > 0
+      ? WpApi.baseUrl(this.langCode) + '/wiki/' + encodeURIComponent(title.replace(/ /g, '_'))
+      : href;
+    setTimeout(() => {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, link);
+      pasteboard.getSystemPasteboard().setData(data).then(() => {
+        this.getUIContext().getPromptAction().showToast({ message: '链接已复制' });
+      });
+    }, 120);
+  }
+
+  /** 点站内链接：先弹条目预览（缩略图 + 首段），面板里再决定打开还是丢进标签页 */
+  private openLinkPreview(title: string): void {
+    this.previewTitle = title;
+    this.previewText = '';
+    this.previewThumb = '';
+    this.previewLoading = true;
+    this.openSheet('link');
+    this.loadPreview(title);
+  }
+
+  private async loadPreview(title: string): Promise<void> {
+    const s: WpSummary | null = await WpApi.summary(this.langCode, title);
+    if (this.previewTitle !== title) {
+      return;
+    }
+    this.previewLoading = false;
+    if (s === null) {
+      this.previewText = '预览加载失败，可直接打开条目';
+      return;
+    }
+    const ex: string | undefined = s.extract;
+    const de: string | undefined = s.description;
+    this.previewText = ex !== undefined && ex.length > 0 ? ex : (de !== undefined ? de : '');
+    const th: string | undefined = s.thumbnail?.source;
+    this.previewThumb = th !== undefined ? th : '';
+  }
+
+  /** 长按选词后点「维基词典」：查 zh.wiktionary 的释义 */
+  private openDefine(word: string): void {
+    this.defWord = word;
+    this.defText = '';
+    this.defLoading = true;
+    this.openSheet('def');
+    this.loadDefine(word);
+  }
+
+  private async loadDefine(word: string): Promise<void> {
+    const text: string | null = await WpApi.define('zh', word);
+    if (this.defWord !== word) {
+      return;
+    }
+    this.defLoading = false;
+    if (text === null) {
+      this.defText = '维基词典里没有这个写法，可换用简体或在词典站内搜一搜。';
+      return;
+    }
+    this.defText = text.length > 0 ? text : '该词条暂无释义。';
   }
 
   aboutToAppear(): void {
@@ -120,6 +262,8 @@ export struct WpArticlePage {
     } catch (err) {
       this.vpW = 0;
     }
+    // 目录抽屉常驻渲染（只用位移控制），初值必须先推到屏外
+    this.drawerX = this.drawerWidth();
     const param: WpArticleParam | null = this.param;
     if (param !== null) {
       this.langCode = param.lang;
@@ -128,6 +272,8 @@ export struct WpArticlePage {
       this.displayTitle = param.title;
       this.saved = WpStore.isSaved(param.lang, param.title);
       this.offlineReady = WpStore.offlinePathOf(param.lang, param.title).length > 0;
+      // 应用接续（C5）要用：当前正在读哪一条
+      AppStorage.setOrCreate('wpCurrentArticle', param.lang + '|' + param.title);
       this.loadContent();
     } else {
       this.failed = true;
@@ -140,7 +286,8 @@ export struct WpArticlePage {
       this.openExternal(url);
     };
     this.bridge.onImage = (url: string) => {
-      WpNav.openImage(new WpImageParam(url, this.articleTitle));
+      // 走统一入口：Web 正文里点图也能拿到整篇图集，左右翻
+      this.onImageTap(url, this.articleTitle);
     };
     this.bridge.onRef = (anchorId: string, text: string) => {
       if (text.length > 0) {
@@ -151,10 +298,24 @@ export struct WpArticlePage {
     this.bridge.onScroll = (y: number) => {
       this.applyScrollY(y);
     };
+    WpAuth.load();
+    if (WpAuth.signedIn() && this.articleTitle.length > 0) {
+      WpWiki.isWatched(this.langCode, this.articleTitle).then((v: boolean) => {
+        this.watched = v;
+      });
+    }
+  }
+
+  aboutToDisappear(): void {
+    // 兜底：直接切页签/杀进程时 onHidden 不一定来
+    this.settleReading();
   }
 
   /** 条目里的全部配图：查看页可以左右翻 */
   private articleImages(): string[] {
+    if (this.galleryUrls.length > 0) {
+      return this.galleryUrls;
+    }
     const out: string[] = [];
     const blocks: WpBlock[] = this.nativeDoc.blocks;
     for (const b of blocks) {
@@ -166,6 +327,9 @@ export struct WpArticlePage {
   }
 
   private articleCaptions(): string[] {
+    if (this.galleryUrls.length > 0) {
+      return this.galleryCaptions;
+    }
     const out: string[] = [];
     const blocks: WpBlock[] = this.nativeDoc.blocks;
     for (const b of blocks) {
@@ -174,6 +338,103 @@ export struct WpArticlePage {
       }
     }
     return out;
+  }
+
+  /**
+   * 从正文 HTML 里按顺序抽出全部配图，作为图片浏览的图集。
+   * 移动版只有首图用 <figure>，其余是 <div class="thumb"> 老结构，
+   * 只按 figure 收会永远只有一张，所以这里直接扫 <img> 并按文件名去重。
+   * 注意：图片域名是 thumb.wikimedia.org（不是 upload.wikimedia.org），
+   * 且 URL 带 ?utm_source=… 查询串，不能按 upload 域名或整串去重。
+   */
+  private static collectGallery(html: string): string[] {
+    const out: string[] = [];
+    const seen: Set<string> = new Set<string>();
+    const bad: string[] = ['OOjs', 'Commons-logo', 'Wiktionary', 'Wikibooks', 'Wikisource', 'Wikinews',
+      'Wikiquote', 'Wikivoyage', 'Wikipedia-logo', 'Wiki_letter', 'Edit-clear', 'Symbol_', 'Question_book',
+      'Ambox', 'Padlock', 'Disambig', 'Nuvola', 'Crystal', 'Folder', 'P_vip', 'Semi-protection', 'Logo',
+      'Wikidata', 'OOjs_UI', 'Logo_of'];
+    const re: RegExp = /<img[^>]*src\s*=\s*"([^"]+)"/gi;
+    let m: RegExpExecArray | null = re.exec(html);
+    while (m !== null) {
+      let src: string = m[1];
+      const host: boolean = src.indexOf('thumb.wikimedia.org') >= 0 || src.indexOf('upload.wikimedia.org') >= 0;
+      if (host && src.indexOf('/wikipedia/') >= 0 && !/\.svg(\?|$)/i.test(src)) {
+        if (src.startsWith('//')) {
+          src = 'https:' + src;
+        }
+        let name: string = src.substring(src.lastIndexOf('/') + 1);
+        name = name.replace(/^\d+px-/, '');
+        const q: number = name.indexOf('?');
+        if (q >= 0) {
+          name = name.substring(0, q);
+        }
+        const px: RegExpMatchArray | null = src.match(/\/(\d+)px-/);
+        const small: boolean = px !== null && parseInt(px[1]) < 80;
+        let icon: boolean = false;
+        for (const b of bad) {
+          if (name.indexOf(b) >= 0) {
+            icon = true;
+            break;
+          }
+        }
+        if (!small && !icon && name.length > 0 && !seen.has(name)) {
+          seen.add(name);
+          out.push(src);
+        }
+      }
+      m = re.exec(html);
+    }
+    return out;
+  }
+
+  /** 图注：优先用 <img alt>（移动版图注都写在 alt 里），数量不足时用条目标题补 */
+  private static collectCaptions(html: string, count: number, fallback: string): string[] {
+    const out: string[] = [];
+    const seen: Set<string> = new Set<string>();
+    const bad: string[] = ['OOjs', 'Commons-logo', 'Wiktionary', 'Wikibooks', 'Wikisource', 'Wikinews',
+      'Wikiquote', 'Wikivoyage', 'Wikipedia-logo', 'Wiki_letter', 'Edit-clear', 'Symbol_', 'Question_book',
+      'Ambox', 'Padlock', 'Disambig', 'Nuvola', 'Crystal', 'Folder', 'P_vip', 'Semi-protection', 'Logo',
+      'Wikidata', 'OOjs_UI', 'Logo_of'];
+    const re: RegExp = /<img[^>]*>/gi;
+    let m: RegExpExecArray | null = re.exec(html);
+    while (m !== null) {
+      const tag: string = m[0];
+      const srcM: RegExpMatchArray | null = tag.match(/src\s*=\s*"([^"]+)"/i);
+      if (srcM !== null) {
+        const src: string = srcM[1];
+        const host: boolean = src.indexOf('thumb.wikimedia.org') >= 0 || src.indexOf('upload.wikimedia.org') >= 0;
+        if (host && src.indexOf('/wikipedia/') >= 0 && !/\.svg(\?|$)/i.test(src)) {
+          let name: string = src.substring(src.lastIndexOf('/') + 1);
+          name = name.replace(/^\d+px-/, '');
+          const q: number = name.indexOf('?');
+          if (q >= 0) {
+            name = name.substring(0, q);
+          }
+          const px: RegExpMatchArray | null = src.match(/\/(\d+)px-/);
+          const small: boolean = px !== null && parseInt(px[1]) < 80;
+          let icon: boolean = false;
+          for (const b of bad) {
+            if (name.indexOf(b) >= 0) {
+              icon = true;
+              break;
+            }
+          }
+          if (!small && !icon && name.length > 0 && !seen.has(name)) {
+            seen.add(name);
+            const altM: RegExpMatchArray | null = tag.match(/alt\s*=\s*"([^"]*)"/i);
+            const alt: string = altM === null ? '' : WpApi.display(wpDecodeText(altM[1]));
+            out.push(alt.length > 0 ? alt : fallback);
+          }
+        }
+      }
+      m = re.exec(html);
+    }
+    const fixed: string[] = [];
+    for (let i = 0; i < count; i++) {
+      fixed.push(i < out.length ? out[i] : fallback);
+    }
+    return fixed;
   }
 
   private onImageTap(url: string, caption: string): void {
@@ -188,6 +449,11 @@ export struct WpArticlePage {
 
   /** 滚动联动：顶栏材质连续过渡 + 底栏上滑收起 */
   private applyScrollY(y: number): void {
+    // 记到标签里：切回同一标签（标签面板切走再切回）时接着上次的位置看
+    const p: WpArticleParam | null = this.param;
+    if (p !== null && p.title.length > 0) {
+      WpStore.setTabScroll(p.lang, p.title, y);
+    }
     // 顶栏：0–120 内连续过渡（材质淡入 + 标题由淡到实 + 副标题浮出），不再是阈值开关
     const t: number = Math.min(1, Math.max(0, y / 120));
     if (Math.abs(t - this.headT) > 0.008) {
@@ -208,6 +474,21 @@ export struct WpArticlePage {
     }
   }
 
+  /** 原生正文首帧后回到标签上次的滚动位置（新开的标签是 0，不做任何事） */
+  private restoreScroll(): void {
+    const p: WpArticleParam | null = this.param;
+    if (p === null) {
+      return;
+    }
+    const y: number = WpStore.tabScrollOf(p.lang, p.title);
+    if (y <= 40) {
+      return;
+    }
+    setTimeout(() => {
+      this.bodyScroller.scrollTo({ xOffset: 0, yOffset: y, animation: false });
+    }, 500);
+  }
+
   private onReadingChanged(): void {
     if (this.parsedBody.length > 0) {
       this.renderHtml();
@@ -220,6 +501,10 @@ export struct WpArticlePage {
     const t: string = this.readerTheme;
     if (t === 'sepia' || t === 'black' || t === 'light' || t === 'dark') {
       return t;
+    }
+    // 「跟随」：深色走 #101418 深灰，纯黑走 #000 真黑，两者在 OLED 上肉眼可辨
+    if (this.appBlack) {
+      return 'black';
     }
     return this.dark ? 'dark' : 'light';
   }
@@ -355,6 +640,7 @@ export struct WpArticlePage {
     const lang: string = this.langCode;
     const title: string = this.articleTitle;
     this.webAttached = false;
+    this.partialBody = false;
     const savedPath: string = WpStore.offlinePathOf(lang, title);
     const savedRaw: string = savedPath.length > 0 ? WpStore.readHtml(savedPath) : '';
     if (savedRaw.length > 0 && savedRaw.startsWith('{"')) {
@@ -365,7 +651,7 @@ export struct WpArticlePage {
         this.articleDesc = snap.desc === undefined ? this.articleDesc : snap.desc;
         this.parsedBody = snap.body;
         this.offlineReady = true;
-        this.tocSections = [];
+        this.tocSections = snap.sections === undefined ? [] : snap.sections;
         this.renderHtml();
         this.loading = false;
         WpStore.addHistory(lang, title, this.articleDesc, '');
@@ -385,7 +671,16 @@ export struct WpArticlePage {
       WpStore.addHistory(lang, title, this.articleDesc, '');
       return;
     }
-    const parsed: WpParsePayload | null = await WpApi.parse(lang, title);
+    let parsed: WpParsePayload | null = await WpApi.parse(lang, title);
+    // 正文接口偶发超时（尤其挂着代理时），静默退回摘要会让人以为条目就这么短，先自己补两次
+    for (let retry: number = 0; parsed === null && retry < 2; retry++) {
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(() => {
+          resolve();
+        }, 900 * (retry + 1));
+      });
+      parsed = await WpApi.parse(lang, title);
+    }
     if (parsed === null) {
       const summary: WpSummary | null = await WpApi.summary(lang, title);
       if (summary === null) {
@@ -393,11 +688,16 @@ export struct WpArticlePage {
         this.failed = true;
         return;
       }
-      const display: string = summary.displaytitle === undefined ? summary.title : summary.displaytitle;
+      const rawDisplay: string = summary.displaytitle === undefined ? summary.title : summary.displaytitle;
       const extract: string = summary.extract === undefined ? '' : summary.extract;
-      this.displayTitle = display;
+      // displaytitle 是 HTML（<span lang="zh-Hans-CN">…），不清洗会原样显示成一串标签
+      const plainDisplay: string = WpArticlePage.plainText(rawDisplay);
+      this.displayTitle = (plainDisplay.length > 0 && plainDisplay.indexOf('<') < 0) ? plainDisplay : title;
+      this.heroImage = WpArticlePage.heroOf(summary);
       this.articleDesc = summary.description === undefined ? this.articleDesc : summary.description;
-      this.parsedBody = '<p>' + extract + '</p>';
+      this.parsedBody = '<p>' + extract + '</p>' +
+        '<p>（正文这次没能完整加载，只拿到了摘要。点右上「⋯」里的「重新加载」再试一次。）</p>';
+      this.partialBody = true;
       this.tocSections = [];
       this.renderHtml();
       this.loading = false;
@@ -406,7 +706,15 @@ export struct WpArticlePage {
       return;
     }
     const rawTitle: string = parsed.displaytitle === undefined ? parsed.title : parsed.displaytitle;
-    this.displayTitle = rawTitle.replace(/<[^>]*>/g, '').trim();
+    const cleanTitle: string = WpArticlePage.plainText(rawTitle);
+    // 清洗后还带尖括号说明没剥干净，直接退回条目原名，绝不把标签画到屏幕上
+    this.displayTitle = (cleanTitle.length > 0 && cleanTitle.indexOf('<') < 0) ? cleanTitle : title;
+    // 首图单独取一次 summary：parse 的正文里不一定带 lead image
+    const sum: WpSummary | null = await WpApi.summary(lang, title);
+    this.heroImage = WpArticlePage.heroOf(sum);
+    if (sum !== null && sum.description !== undefined && sum.description.length > 0) {
+      this.articleDesc = sum.description;
+    }
     this.parsedBody = parsed.text === undefined ? '' : parsed.text;
     this.tocSections = parsed.sections === undefined ? [] : parsed.sections;
     this.langLinks = parsed.langlinks === undefined ? [] : parsed.langlinks;
@@ -415,9 +723,118 @@ export struct WpArticlePage {
     WpStore.addHistory(lang, title, this.articleDesc, '');
   }
 
+  /** displaytitle 这类字段是 HTML 片段，取纯文本用。注意它常常是「转义过的 HTML」，
+   *  所以先解一次实体再剥标签，最后再解一次，否则 &lt;span&gt; 会被当成普通文字留下 */
+  private static plainText(raw: string): string {
+    if (raw.length === 0) {
+      return '';
+    }
+    const unescape = (s: string): string => s
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#0?39;/g, '\'')
+      .replace(/&apos;/g, '\'')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&amp;/g, '&');
+    let s: string = unescape(raw);
+    s = s.replace(/<[^>]*>/g, '');
+    s = unescape(s);
+    return s.replace(/\s+/g, ' ').trim();
+  }
+
+  /** 取条目首图地址：用 thumbnail 原地址（搜索列表验证过能出图），不猜 800px 的地址 */
+  private static heroOf(sum: WpSummary | null): string {
+    if (sum === null) {
+      return '';
+    }
+    if (sum.thumbnail !== undefined && sum.thumbnail.source.length > 0) {
+      return sum.thumbnail.source;
+    }
+    if (sum.originalimage !== undefined && sum.originalimage.source.length > 0) {
+      return sum.originalimage.source;
+    }
+    return '';
+  }
+
+  /** 正文第一张图就是这张首图的话，别再顶一张重复的 */
+  private static sameFile(a: string, b: string): boolean {
+    const nameOf = (u: string): string => {
+      const i: number = u.lastIndexOf('/');
+      let n: string = i >= 0 ? u.substring(i + 1) : u;
+      n = n.replace(/^\d+px-/, '');
+      const q: number = n.indexOf('?');
+      return q >= 0 ? n.substring(0, q) : n;
+    };
+    return nameOf(a).length > 0 && nameOf(a) === nameOf(b);
+  }
+
+  private static shouldShowHero(doc: WpWikiDoc, hero: string): boolean {
+    for (let i = 0; i < doc.blocks.length; i++) {
+      const b: WpBlock = doc.blocks[i];
+      if (b.kind === 'figure' && b.src.length > 0) {
+        return !WpArticlePage.sameFile(b.src, hero);
+      }
+    }
+    return true;
+  }
+
+  /** 正文字数：去掉 HTML 标签与空白后的字符数，阅读洞察按它统计阅读量 */
+  private countChars(html: string): number {
+    if (html.length === 0) {
+      return 0;
+    }
+    const plain: string = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, '');
+    return plain.length;
+  }
+
+  /** 离开本页时结算阅读时长（不足 3 秒不算，别把误触算成阅读） */
+  private settleReading(): void {
+    if (this.readStart === 0 || this.articleTitle.length === 0) {
+      return;
+    }
+    const secs: number = Math.round((Date.now() - this.readStart) / 1000);
+    this.readStart = 0;
+    if (secs < 3) {
+      return;
+    }
+    WpStore.addReadTime(this.langCode, this.articleTitle, secs, this.readChars);
+  }
+
+  /** 顶栏与摘要的显示字形：简体界面下把繁体正文里的真名字形转成简体，请求仍用真名 */
+  private uiTitle(): string {
+    return WpApi.display(this.articleTitle);
+  }
+
+  private uiDesc(): string {
+    return WpApi.display(this.articleDesc);
+  }
+
   private renderHtml(): void {
+    // 兜底再洗一次标题：无论走哪条加载路径，都不让 <span class="mw-page-title-main"> 出现在页面上
+    const cleaned: string = WpArticlePage.plainText(this.displayTitle);
+    if (cleaned.length > 0 && cleaned !== this.displayTitle) {
+      this.displayTitle = cleaned;
+    }
+    // 正文字数只算一次，供阅读洞察统计
+    this.readChars = this.countChars(this.parsedBody);
+    // 整篇图集：正文图点开后能左右翻（顺序与正文一致）
+    const urls: string[] = WpArticlePage.collectGallery(this.parsedBody);
+    this.galleryUrls = urls;
+    this.galleryCaptions = urls.length > 0
+      ? WpArticlePage.collectCaptions(this.parsedBody, urls.length, this.uiTitle())
+      : [];
+    const imgCount: number = (this.parsedBody.match(/<img/gi) || []).length;
+    hilog.info(0x0000, 'WpTabs', 'gallery html=%{public}d imgs=%{public}d pass=%{public}d',
+      this.parsedBody.length, imgCount, urls.length);
     // 先试原生渲染：表格/公式等原生画不了的块才整篇降级回 Web
     const doc: WpWikiDoc = WpWikiDocParser.parse(this.parsedBody);
+    // 正文里一张图都没有时，用条目首图兜底，否则整条读起来像纯文本
+    if (this.showImages && this.heroImage.length > 0 && WpArticlePage.shouldShowHero(doc, this.heroImage)) {
+      const hero: WpBlock = new WpBlock('figure');
+      hero.src = this.heroImage;
+      doc.blocks.unshift(hero);
+    }
     const blocks: number = doc.blocks.length;
 
     // 块数超过上限就整篇走 Web：Scroll + ForEach 是一次性建树，几千个块会明显卡住主线程。
@@ -426,11 +843,16 @@ export struct WpArticlePage {
       this.nativeDoc = doc;
       this.useNative = true;
       this.loading = false;
+      this.restoreScroll();
       return;
     }
     this.useNative = false;
-    const html: string = WpHtmlBuilder.article(this.langCode, this.displayTitle, this.articleDesc,
-      this.parsedBody, this.resolvedTheme(), Math.round(17 * this.fontScale), this.showImages);
+    let body: string = this.parsedBody;
+    if (this.showImages && this.heroImage.length > 0 && body.indexOf('<figure') < 0 && body.indexOf('<img') < 0) {
+      body = '<figure><img src="' + this.heroImage + '" /></figure>' + body;
+    }
+    const html: string = WpHtmlBuilder.article(this.langCode, this.displayTitle, this.uiDesc(),
+      body, this.resolvedTheme(), Math.round(17 * this.fontScale), this.showImages, this.imageDim);
     this.putHtml(html);
   }
 
@@ -494,7 +916,7 @@ export struct WpArticlePage {
   }
 
   private openRelated(): void {
-    this.showRelated = true;
+    this.openSheet('related');
     if (this.relatedList.length > 0 || this.relatedLoading) {
       return;
     }
@@ -524,6 +946,13 @@ export struct WpArticlePage {
   }
 
   private saveOffline(): void {
+    if (this.partialBody) {
+      // 只拿到摘要时存离线，等于把「一句话」当成整篇存起来，离线读到的比在线更少
+      this.getUIContext().getPromptAction().showToast({
+        message: '正文还没加载完整（可能被限流），稍等或点「重新加载」后再存'
+      });
+      return;
+    }
     if (this.parsedBody.length === 0) {
       // 当前内容就是从离线文件回放的，再写一次会把好文件写成空页
       this.getUIContext().getPromptAction().showToast({ message: '当前已是离线内容，无需重复保存' });
@@ -532,7 +961,8 @@ export struct WpArticlePage {
     const snapText: string = JSON.stringify({
       display: this.displayTitle,
       desc: this.articleDesc,
-      body: this.parsedBody
+      body: this.parsedBody,
+      sections: this.tocSections
     } as WpOfflineSnap);
     const name: string = WpStore.safeFileName(this.langCode, this.articleTitle);
     const path: string = WpStore.writeHtml(WpStore.offlineDir(), name, snapText);
@@ -540,6 +970,50 @@ export struct WpArticlePage {
       WpStore.markOffline(this.langCode, this.articleTitle, path);
       this.offlineReady = true;
       this.getUIContext().getPromptAction().showToast({ message: '已保存离线版本（' + Math.max(1, Math.round(snapText.length / 1024)) + ' KB）' });
+    }
+  }
+
+  /**
+   * 回到正文顶部：双击标题栏触发。
+   * 原生排版走 bodyScroller，网页排版只能交给 Web 自己滚。
+   */
+  private scrollTop(): void {
+    if (this.useNative) {
+      try {
+        this.bodyScroller.scrollEdge(Edge.Top);
+      } catch (err) {
+      }
+    } else {
+      try {
+        // smooth 在部分内核里被忽略，直接改 scrollTop 最稳
+        this.controller.runJavaScript(
+          '(function(){try{window.scrollTo(0,0);document.documentElement.scrollTop=0;' +
+            'document.body.scrollTop=0;}catch(e){}})();');
+      } catch (err) {
+      }
+    }
+  }
+
+  /** 正文图点开全屏：Web 正文的 img 没有事件，这里注入一次点击绑定 */
+  private bindImageClick(): void {
+    if (this.useNative) {
+      return;
+    }
+    try {
+      this.controller.runJavaScript(
+        '(function(){if(window.__wpImgBound){return;}window.__wpImgBound=1;' +
+          'document.addEventListener("click",function(ev){' +
+          'var t=ev.target;' +
+          'if(!t||!t.tagName||t.tagName.toLowerCase()!=="img"){return;}' +
+          'var src=t.getAttribute("src")||"";' +
+          'if(!src){return;}' +
+          'if(src.indexOf("data:")===0){return;}' +
+          'ev.preventDefault();ev.stopPropagation();' +
+          'var fig=t.closest("figure");var cap="";' +
+          'if(fig){var c=fig.querySelector("figcaption");if(c){cap=(c.innerText||c.textContent||"").trim();}}' +
+          'try{window.wpBridge.openImage(src,cap);}catch(e){}' +
+          '},true);})();');
+    } catch (err) {
     }
   }
 
@@ -558,28 +1032,59 @@ export struct WpArticlePage {
   private toggleSave(): void {
     this.punchStar();
     if (this.saved) {
+      this.pickerFromSave = false;
       WpStore.removeEntry(this.langCode, this.articleTitle).then(() => {
         this.saved = false;
+        this.savedRev = this.savedRev + 1;
         this.getUIContext().getPromptAction().showToast({ message: '已从阅读列表移除' });
+        // 登录状态下把这一步同步到账号，别让本地和云端各说各话
+        WpWiki.removeEntry('默认列表', this.langCode, this.articleTitle);
       });
     } else {
-      const thumb: string = this.param === null ? '' : this.param.thumb;
-      WpStore.saveToDefault(this.langCode, this.articleTitle, this.articleDesc, thumb).then(() => {
-        this.saved = true;
-        this.getUIContext().getPromptAction().showToast({ message: '已保存到默认列表' });
-      });
+      // 先弹列表让用户挑；不挑直接关掉的话，在 closeSheet 里兜底存进默认列表
+      this.pickerFromSave = true;
+      this.pickerLists = WpStore.getLists();
+      this.currentListId = WpStore.listIdOf(this.langCode, this.articleTitle);
+      this.openSheet('lists');
     }
+  }
+
+  /** 存进默认列表（点保存后没选列表直接关掉时的兜底） */
+  private saveToDefaultNow(): void {
+    if (this.saved) {
+      return;
+    }
+    const thumb: string = this.param === null ? '' : this.param.thumb;
+    WpStore.saveToDefault(this.langCode, this.articleTitle, this.articleDesc, thumb).then(() => {
+      this.saved = true;
+      this.savedRev = this.savedRev + 1;
+      this.getUIContext().getPromptAction().showToast({ message: '未选列表，已保存到默认列表' });
+      WpWiki.pushEntry('默认列表', this.langCode, this.articleTitle);
+    });
+  }
+
+  /** 列表面板关掉时调用：是从「点保存」进来的且还没存，就落到默认列表 */
+  private settleSavePicker(): void {
+    if (!this.pickerFromSave) {
+      return;
+    }
+    this.pickerFromSave = false;
+    this.saveToDefaultNow();
   }
 
   @Builder
   barMenus() {
     Row({ space: 2 }) {
       Stack({ alignContent: Alignment.Center }) {
-        WpIcon({
-          iconName: this.saved ? 'bookmark' : 'bookmarkLine',
-          iconSize: 21,
-          iconColor: this.saved ? $r('app.color.wp_brand') : this.subTextColor()
-        })
+        if (this.saved) {
+          SymbolGlyph($r('sys.symbol.bookmark_fill'))
+            .fontSize(21)
+            .fontColor([$r('app.color.wp_brand')])
+        } else {
+          SymbolGlyph($r('sys.symbol.bookmark'))
+            .fontSize(21)
+            .fontColor([this.subTextColor()])
+        }
       }
       .width(40)
       .height(40)
@@ -619,13 +1124,13 @@ export struct WpArticlePage {
           WpNav.back();
         })
         Column({ space: 1 }) {
-          Text(this.articleTitle)
+          Text(this.uiTitle())
             .fontSize(14)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.textColor())
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(WpStore.langName(this.langCode) + ' · 维基百科')
+          Text(WpStore.langLabel(this.langCode) + ' · 维基百科')
             .fontSize(10)
             .fontColor(this.faintTextColor())
             .opacity(this.headT)
@@ -633,13 +1138,19 @@ export struct WpArticlePage {
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
         .opacity(0.72 + 0.28 * this.headT)
+        .accessibilityText('双击回到顶部')
+        .accessibilityLevel('yes')
 
         Stack({ alignContent: Alignment.Center }) {
-          WpIcon({
-            iconName: this.saved ? 'bookmark' : 'bookmarkLine',
-            iconSize: 21,
-            iconColor: this.saved ? $r('app.color.wp_brand') : this.subTextColor()
-          })
+          if (this.saved) {
+            SymbolGlyph($r('sys.symbol.bookmark_fill'))
+              .fontSize(21)
+              .fontColor([$r('app.color.wp_brand')])
+          } else {
+            SymbolGlyph($r('sys.symbol.bookmark'))
+              .fontSize(21)
+              .fontColor([this.subTextColor()])
+          }
         }
         .width(40)
         .height(40)
@@ -660,6 +1171,13 @@ export struct WpArticlePage {
           WpHaptic.tap();
           this.showMore = true;
         })
+        .bindMenu(this.moreMenu, {
+          placement: Placement.BottomRight,
+          enableArrow: true,
+          onDisappear: () => {
+            this.showMore = false;
+          }
+        })
       }
       .width('100%')
       .height('100%')
@@ -668,11 +1186,31 @@ export struct WpArticlePage {
     }
     .width('100%')
     .height(56 + this.topInset)
+    // 标题条上双击回顶：返回键/书签/更多自己的点击优先，其余空白与标题都算
+    .gesture(
+      TapGesture({ count: 2 })
+        .onAction(() => {
+          WpHaptic.tap();
+          this.scrollTop();
+        })
+    )
   }
 
   @Builder
   moreMenu() {
     Column() {
+      this.menuItem('讨论页', () => {
+        WpNav.openTalk(this.langCode, this.articleTitle);
+      })
+      this.menuItem('编辑本页', () => {
+        WpNav.openEdit(this.langCode, this.articleTitle);
+      })
+      this.menuItem('查看历史', () => {
+        WpNav.openRevisions(this.langCode, this.articleTitle);
+      })
+      this.menuItem(this.watched ? '取消监视' : '监视此条目', () => {
+        this.toggleWatch();
+      })
       this.menuItem(this.offlineReady ? '移除离线版本' : '保存离线版本', () => {
         if (this.offlineReady) {
           WpStore.removeOffline(this.langCode, this.articleTitle).then(() => {
@@ -696,7 +1234,7 @@ export struct WpArticlePage {
       }
       if (this.langLinks.length > 0) {
         this.menuItem('其他语言（' + this.langLinks.length.toString() + '）', () => {
-          this.showLangs = true;
+          this.openSheet('langs');
         })
       }
       this.menuItem('系统分享', () => {
@@ -715,12 +1253,8 @@ export struct WpArticlePage {
         this.loadContent();
       })
     }
-    .width(190)
-    .padding({ top: 6, bottom: 6 })
-    .borderRadius(14)
-    .backgroundColor(this.surfaceColor())
-    .border({ width: 1, color: this.hairlineColor() })
-    .shadow({ radius: 20, color: $r('app.color.wp_shadow'), offsetY: 6 })
+    .width(210)
+    .padding({ top: 2, bottom: 2 })
   }
 
   @Builder
@@ -741,16 +1275,27 @@ export struct WpArticlePage {
   @Builder
   toolItem(icon: string, label: string, active: boolean, idx: number) {
     Column({ space: 3 }) {
-      WpIcon({
-        iconName: icon,
-        iconSize: 21,
-        iconColor: active ? $r('app.color.wp_brand') : this.subTextColor()
-      })
+      // 收藏位要真的换图标（实心/描边），不能只换颜色：WpIcon 传名不会随状态刷新
+      if (icon === 'bookmark' && active) {
+        SymbolGlyph($r('sys.symbol.bookmark_fill'))
+          .fontSize(21)
+          .fontColor([$r('app.color.wp_brand')])
+      } else if (icon === 'bookmark') {
+        SymbolGlyph($r('sys.symbol.bookmark'))
+          .fontSize(21)
+          .fontColor([this.subTextColor()])
+      } else {
+        WpIcon({
+          iconName: icon,
+          iconSize: 21,
+          iconColor: active ? $r('app.color.wp_brand') : this.subTextColor()
+        })
+      }
       Text(label)
         .fontSize(10)
         .fontColor(active ? $r('app.color.wp_brand') : this.faintTextColor())
     }
-    .width('100%')
+    .layoutWeight(1)
     .height('100%')
     .justifyContent(FlexAlign.Center)
     .onClick(() => {
@@ -761,9 +1306,9 @@ export struct WpArticlePage {
 
   onTool(index: number) {
     if (index === 0) {
-      this.showToc = true;
+      this.openSheet('toc');
     } else if (index === 1) {
-      this.showFont = true;
+      this.openSheet('font');
     } else if (index === 2) {
       WpNav.openLanguage();
     } else if (index === 3) {
@@ -782,55 +1327,73 @@ export struct WpArticlePage {
   }
 
   @Builder
+  emptyTabBar() {
+    Column()
+  }
+
+  /**
+   * 底栏浮岛：Tabs 只用来拿系统的悬浮材质和等分宽度，tabBar 内容全空；
+   * 真正显示的五个工具项叠在它上面，这样收藏状态一变就能立刻换成实心书签
+   * （Tabs 的 tabBar 是构建时快照，不随状态刷新）。
+   */
+  @Builder
   bottomBar() {
-    Tabs({ barPosition: BarPosition.End, index: 0, controller: this.toolTabs }) {
-      TabContent() {
-        Column()
-      }
-      .tabBar(this.toolItem('list', '目录', false, 0))
+    Stack({ alignContent: Alignment.Bottom }) {
+      Tabs({ barPosition: BarPosition.End, index: 0, controller: this.toolTabs }) {
+        TabContent() {
+          Column()
+        }
+        .tabBar(this.emptyTabBar())
 
-      TabContent() {
-        Column()
-      }
-      .tabBar(this.toolItem('text', '字号', false, 1))
+        TabContent() {
+          Column()
+        }
+        .tabBar(this.emptyTabBar())
 
-      TabContent() {
-        Column()
-      }
-      .tabBar(this.toolItem('character', '语言', false, 2))
+        TabContent() {
+          Column()
+        }
+        .tabBar(this.emptyTabBar())
 
-      TabContent() {
-        Column()
-      }
-      .tabBar(this.toolItem('search', '查找', this.showFind, 3))
+        TabContent() {
+          Column()
+        }
+        .tabBar(this.emptyTabBar())
 
-      TabContent() {
-        Column()
+        TabContent() {
+          Column()
+        }
+        .tabBar(this.emptyTabBar())
       }
-      .tabBar(this.toolItem('bookmark', this.saved ? '已保存' : '保存', this.saved, 4))
+      .barHeight(54)
+      .barOverlap(true)
+      .barBackgroundColor(Color.Transparent)
+      .scrollable(false)
+      .animationDuration(WpMotion.quick)
+      .barFloatingStyle({
+        barSideMargin: 24,
+        barBottomMargin: this.bottomInset + 12,
+        maskColor: wpBarMask(wpSurfaceLevel('auto', this.materialLevel), this.dark),
+        maskHeight: 40,
+        systemMaterial: wpImmersiveMaterial(this.materialLevel),
+        adaptToHandedness: this.handOn
+      })
+      .hitTestBehavior(HitTestMode.None)
+      .width('100%')
+      .height(54 + this.bottomInset + 12)
+
+      Row() {
+        this.toolItem('list', '目录', false, 0)
+        this.toolItem('text', '字号', false, 1)
+        this.toolItem('character', '语言', false, 2)
+        this.toolItem('search', '查找', this.showFind, 3)
+        this.toolItem('bookmark', this.saved ? '已保存' : '保存', this.saved, 4)
+      }
+      .width('100%')
+      .height(54)
+      .padding({ left: 24, right: 24 })
+      .margin({ bottom: this.bottomInset + 12 })
     }
-    .barHeight(54)
-    .barOverlap(true)
-    .barBackgroundColor(Color.Transparent)
-    .scrollable(false)
-    .animationDuration(WpMotion.quick)
-    .barFloatingStyle({
-      barSideMargin: 24,
-      barBottomMargin: this.bottomInset + 12,
-      maskColor: this.dark ? '#66000000' : '#5CF1F3F5',
-      maskHeight: 40,
-      systemMaterial: wpImmersiveMaterial(this.materialLevel)
-    })
-    .onChange((index: number) => {
-      // index 0 是复位态，不当作点击
-      if (index === 0) {
-        return;
-      }
-      this.getUIContext().animateTo({ duration: WpMotion.instant, curve: Curve.Friction }, () => {
-        this.toolTabs.changeIndex(0);
-      });
-      this.onTool(index);
-    })
     .width('100%')
     .height(54 + this.bottomInset + 12)
   }
@@ -844,13 +1407,6 @@ export struct WpArticlePage {
           .fontWeight(FontWeight.Bold)
           .fontColor(this.textColor())
           .layoutWeight(1)
-        Text('✕')
-          .fontSize(14)
-          .fontColor(this.faintTextColor())
-          .padding(8)
-          .onClick(() => {
-            this.showRelated = false;
-          })
       }
       .width('100%')
       .padding({ left: 20, right: 16, top: 14, bottom: 4 })
@@ -881,7 +1437,7 @@ export struct WpArticlePage {
           ForEach(this.relatedList, (item: WpQueryPage) => {
             ListItem() {
               Column({ space: 3 }) {
-                Text(item.title)
+                Text(WpApi.display(item.title))
                   .fontSize(15)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.textColor())
@@ -900,7 +1456,7 @@ export struct WpArticlePage {
               .padding({ left: 20, right: 20, top: 11, bottom: 11 })
             }
             .onClick(() => {
-              this.showRelated = false;
+              this.closeSheet();
               const desc: string = item.description === undefined ? '' : item.description;
               const thumb: string = item.thumbnail === undefined ? '' : item.thumbnail.source;
               WpNav.openArticle(new WpArticleParam(item.title, this.langCode, desc, thumb));
@@ -909,7 +1465,7 @@ export struct WpArticlePage {
         }
         .width('100%')
         .layoutWeight(1)
-        .divider({ strokeWidth: 1, color: $r('app.color.wp_divider'), startMargin: 20, endMargin: 20 })
+        .divider({ strokeWidth: 1, color: $r('sys.color.comp_divider'), startMargin: 20, endMargin: 20 })
       }
     }
     .width('100%')
@@ -919,19 +1475,35 @@ export struct WpArticlePage {
 
   /** 保存到指定阅读列表 */
   private openListPicker(): void {
+    this.pickerFromSave = false;
     this.pickerLists = WpStore.getLists();
     this.currentListId = WpStore.listIdOf(this.langCode, this.articleTitle);
-    this.showLists = true;
+    this.openSheet('lists');
   }
 
   private async moveToList(listId: string): Promise<void> {
     const param: WpArticleParam | null = this.param;
     const thumb: string = param === null ? '' : param.thumb;
+    // 先清掉兜底标记：选好了列表就不该再往默认列表写一份
+    this.pickerFromSave = false;
+    const prevId: string = WpStore.listIdOf(this.langCode, this.articleTitle);
+    const prev: WpSavedList | null = prevId.length > 0 ? WpStore.getList(prevId) : null;
+    const picked: WpSavedList | null = WpStore.getList(listId);
     await WpStore.saveToList(listId, this.langCode, this.articleTitle, this.articleDesc, thumb);
     this.saved = true;
     this.savedRev = this.savedRev + 1;
-    this.showLists = false;
-    this.getUIContext().getPromptAction().showToast({ message: '已保存到所选列表' });
+    this.closeSheet();
+    const listName: string = picked !== null ? picked.name : '';
+    this.getUIContext().getPromptAction().showToast({
+      message: listName.length > 0 ? ('已保存到「' + listName + '」') : '已保存到所选列表'
+    });
+    // 登录状态下同步到账号：新列表里加一条，原列表（如果换过）里删掉
+    if (listName.length > 0) {
+      WpWiki.pushEntry(listName, this.langCode, this.articleTitle);
+    }
+    if (prev !== null && prev.id !== listId) {
+      WpWiki.removeEntry(prev.name, this.langCode, this.articleTitle);
+    }
   }
 
   @Builder
@@ -943,19 +1515,14 @@ export struct WpArticlePage {
           .fontWeight(FontWeight.Bold)
           .fontColor(this.textColor())
           .layoutWeight(1)
-        Text('✕')
-          .fontSize(14)
-          .fontColor(this.faintTextColor())
-          .padding(8)
-          .onClick(() => {
-            this.showLists = false;
-          })
       }
       .width('100%')
       .padding({ left: 20, right: 16, top: 14, bottom: 4 })
       .alignItems(VerticalAlign.Center)
 
-      Text('同一篇条目只会保留在一个列表中，移动后原列表自动移除')
+      Text(this.pickerFromSave
+        ? '选一个列表保存；不选直接关掉，会保存到默认列表'
+        : '同一篇条目只会保留在一个列表中，移动后原列表自动移除')
         .fontSize(11)
         .fontColor(this.faintTextColor())
         .width('100%')
@@ -1011,13 +1578,6 @@ export struct WpArticlePage {
           .fontWeight(FontWeight.Bold)
           .fontColor(this.textColor())
           .layoutWeight(1)
-        Text('✕')
-          .fontSize(14)
-          .fontColor(this.faintTextColor())
-          .padding(8)
-          .onClick(() => {
-            this.showLangs = false;
-          })
       }
       .width('100%')
       .padding({ left: 20, right: 16, top: 14, bottom: 4 })
@@ -1057,7 +1617,7 @@ export struct WpArticlePage {
             .padding({ left: 20, right: 20, top: 11, bottom: 11 })
           }
           .onClick(() => {
-            this.showLangs = false;
+            this.closeSheet();
             WpNav.openArticle(new WpArticleParam(link.title, link.lang, '', ''));
           })
         }, (link: WpLangLink) => 'll_' + link.lang)
@@ -1079,10 +1639,8 @@ export struct WpArticlePage {
           .fontSize(11)
           .fontColor(this.faintTextColor())
           .layoutWeight(1)
-        Text('✕')
-          .fontSize(13)
-          .fontColor(this.faintTextColor())
-          .padding(4)
+        WpIcon({ iconName: 'close', iconSize: 13, iconColor: this.faintTextColor() })
+          .padding(6)
           .onClick(() => {
             this.showRef = false;
           })
@@ -1100,7 +1658,8 @@ export struct WpArticlePage {
     }
     .width('100%')
     .padding({ left: 16, right: 12, top: 12, bottom: 14 })
-    .backgroundColor(this.surfaceColor())
+    .backgroundColor(this.dark ? '#CC1A2028' : '#CCF7F9FC')
+    .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK)
     .borderRadius(18)
     .border({ width: 1, color: this.hairlineColor() })
     .shadow({ radius: 18, color: $r('app.color.wp_shadow'), offsetY: 4 })
@@ -1108,26 +1667,355 @@ export struct WpArticlePage {
     })
   }
 
+  /** 编辑页保存成功后回来，正文要重新拉一次 */
+  private onReloadRev(): void {
+    if (this.parsedBody.length === 0 && this.articleTitle.length === 0) {
+      return;
+    }
+    this.loading = true;
+    this.failed = false;
+    this.parsedBody = '';
+    this.loadContent();
+  }
+
+  /** 监视 / 取消监视：未登录先引导登录，失败把原因原样提示 */
+  private async toggleWatch(): Promise<void> {
+    if (!WpAuth.signedIn()) {
+      this.getUIContext().getPromptAction().showToast({ message: '先登录才能监视条目' });
+      WpNav.openLogin();
+      return;
+    }
+    const next: boolean = !this.watched;
+    const err: string = await WpWiki.setWatch(this.langCode, this.articleTitle, next);
+    if (err.length > 0) {
+      this.getUIContext().getPromptAction().showToast({ message: err });
+      return;
+    }
+    this.watched = next;
+    WpHaptic.tap();
+    this.getUIContext().getPromptAction().showToast({
+      message: next ? '已加入监视列表' : '已取消监视'
+    });
+  }
+
+  /** 点正文脚注上标：优先用解析时摘下来的脚注原文，查不到就退回记号本身 */
+  private onRefTap(href: string, label: string): void {
+    let id: string = href.indexOf('#') >= 0 ? href.substring(href.lastIndexOf('#') + 1) : href;
+    if (id.length === 0 || this.nativeDoc.refs[id] === undefined) {
+      const mapped: string | undefined = this.nativeDoc.refIndex[label.replace(/\s+/g, '').trim()];
+      if (mapped !== undefined) {
+        id = mapped;
+      }
+    }
+    const note: string = this.nativeDoc.refs[id] !== undefined ? this.nativeDoc.refs[id] : '';
+    this.refText = note.length > 0 ? note : ('脚注 ' + label.trim());
+    this.showRef = true;
+    WpHaptic.tap();
+  }
+
+  /** 系统 sheet 开合回调：负责把四个业务开关复位，避免用自绘遮罩 */
+  private onSheetOn(): void {
+    const going: boolean = this.sheetOn;
+    this.getUIContext().animateTo({ duration: WpMotion.base, curve: WpMotion.soft }, () => {
+      this.sheetProg = going ? 1 : 0;
+    });
+    if (!going) {
+      this.showToc = false;
+      this.showFont = false;
+      this.showRelated = false;
+      this.showLists = false;
+      this.showLangs = false;
+    }
+  }
+
+  private openSheet(kind: string): void {
+    // 目录不再是半模态：改成从右侧跟手滑入的抽屉（原版 Android 的目录操作逻辑）
+    if (kind === 'toc') {
+      this.openDrawer();
+      return;
+    }
+    if (kind !== 'lists') {
+      this.pickerFromSave = false;
+    }
+    this.sheetKind = kind;
+    this.showToc = kind === 'toc';
+    this.showFont = kind === 'font';
+    this.showRelated = kind === 'related';
+    this.showLists = kind === 'lists';
+    this.showLangs = kind === 'langs';
+    this.sheetOn = true;
+  }
+
+  private closeSheet(): void {
+    this.sheetOn = false;
+    // 列表面板被关掉：从「点保存」进来的还没选列表 → 存到默认列表
+    if (this.sheetKind === 'lists' || this.pickerFromSave) {
+      this.settleSavePicker();
+    }
+  }
+
+  // ── 目录抽屉（跟手）────────────────────────────────────────────
+  /** 抽屉宽度：原版 Android 目录抽屉约占屏宽 86%，左侧留一条正文做层次 */
+  private drawerWidth(): number {
+    return this.vpW > 0 ? this.vpW * 0.86 : 340;
+  }
+
+  private drawerClosed(): boolean {
+    return this.drawerX > this.drawerWidth() - 2;
+  }
+
+  private openDrawer(): void {
+    this.showToc = true;
+    this.getUIContext().animateTo({ curve: curves.springMotion(0.34, 0.86) }, () => {
+      this.drawerX = 0;
+    });
+  }
+
+  /** 松手吸附：位移过半或速度足够就开，否则回弹收起 */
+  private snapDrawer(vx: number): void {
+    const w0: number = this.drawerWidth();
+    const open: boolean = this.drawerX < w0 * 0.5 || (vx < -600 && this.drawerX < w0 * 0.8);
+    if (open) {
+      this.openDrawer();
+      return;
+    }
+    this.showToc = false;
+    this.getUIContext().animateTo({ curve: curves.springMotion(0.32, 0.9) }, () => {
+      this.drawerX = w0;
+    });
+  }
+
+  private dismissDrawer(): void {
+    this.showToc = false;
+    this.getUIContext().animateTo({ curve: curves.springMotion(0.32, 0.9) }, () => {
+      this.drawerX = this.drawerWidth();
+    });
+  }
+
+  /** 各面板高度不同，系统 sheet 支持百分比长度 */
+  private sheetHeight(): string {
+    if (this.sheetKind === 'toc' || this.sheetKind === 'related') {
+      return '58%';
+    }
+    if (this.sheetKind === 'lists') {
+      return '56%';
+    }
+    if (this.sheetKind === 'langs') {
+      return '62%';
+    }
+    if (this.sheetKind === 'link') {
+      return '46%';
+    }
+    if (this.sheetKind === 'def') {
+      return '42%';
+    }
+    return '38%';
+  }
+
+  /** 单一半模态：目录 / 字号 / 相关条目 / 阅读列表 / 语言 / 链接预览 / 词典 全部走系统面板 */
   @Builder
-  tocSheet() {
+  articleSheet() {
     Column() {
+      if (this.sheetKind === 'font') {
+        this.fontSheet()
+      } else if (this.sheetKind === 'related') {
+        this.relatedSheet()
+      } else if (this.sheetKind === 'lists') {
+        this.listSheet()
+      } else if (this.sheetKind === 'link') {
+        this.linkSheet()
+      } else if (this.sheetKind === 'def') {
+        this.defSheet()
+      } else {
+        this.langSheet()
+      }
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  /** 链接预览面板：与官方 App 一致——先给一眼摘要，再决定是否进条目 */
+  @Builder
+  linkSheet() {
+    Column({ space: 12 }) {
       Row() {
-        Text('目录')
+        Text('条目预览')
           .fontSize(17)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.textColor())
           .layoutWeight(1)
-        Text('✕')
-          .fontSize(14)
-          .fontColor(this.faintTextColor())
-          .padding(8)
+      }
+      .width('100%')
+      .padding({ left: 20, right: 56, top: 10 })
+      .alignItems(VerticalAlign.Center)
+
+      Row({ space: 12 }) {
+        if (this.previewThumb.length > 0) {
+          Image(this.previewThumb)
+            .width(64)
+            .height(64)
+            .borderRadius(12)
+            .objectFit(ImageFit.Cover)
+            .draggable(false)
+        }
+        Column({ space: 4 }) {
+          Text(this.previewTitle)
+            .fontSize(18)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.textColor())
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+          Text(this.previewText.length > 0 ? this.previewText : (this.previewLoading ? '正在加载…' : ''))
+            .fontSize(13.5)
+            .lineHeight(20)
+            .fontColor(this.faintTextColor())
+            .maxLines(4)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .padding({ left: 20, right: 20, top: 8 })
+
+      Row({ space: 10 }) {
+        Button('打开条目')
+          .layoutWeight(1)
+          .height(44)
+          .fontSize(15)
+          .backgroundColor($r('app.color.wp_brand'))
+          .fontColor($r('app.color.wp_on_brand'))
+          .borderRadius(22)
           .onClick(() => {
-            this.showToc = false;
+            const t: string = this.previewTitle;
+            this.closeSheet();
+            WpHaptic.tap();
+            WpNav.openArticle(new WpArticleParam(t, this.langCode, this.previewText.substring(0, 80),
+              this.previewThumb));
+          })
+        Button('新标签页')
+          .layoutWeight(1)
+          .height(44)
+          .fontSize(15)
+          .backgroundColor($r('sys.color.comp_background_secondary'))
+          .fontColor(this.textColor())
+          .borderRadius(22)
+          .onClick(() => {
+            const t: string = this.previewTitle;
+            this.closeSheet();
+            WpHaptic.tap();
+            WpStore.openTab(this.langCode, t, this.previewText.substring(0, 80), this.previewThumb);
           })
       }
       .width('100%')
-      .padding({ left: 20, right: 16, top: 14, bottom: 6 })
+      .padding({ left: 20, right: 20, top: 6, bottom: 18 })
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 维基词典释义面板：长按选词后从正文的文本选择菜单进来 */
+  @Builder
+  defSheet() {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        Text(this.defWord)
+          .fontSize(20)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.textColor())
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .width('100%')
+      .padding({ left: 20, right: 56, top: 12 })
       .alignItems(VerticalAlign.Center)
+
+      if (this.defLoading) {
+        Row({ space: 8 }) {
+          LoadingProgress()
+            .width(18)
+            .height(18)
+            .color(this.faintTextColor())
+          Text('正在查词…')
+            .fontSize(13)
+            .fontColor(this.faintTextColor())
+        }
+        .padding({ left: 20, right: 20 })
+      } else {
+        Scroll() {
+          Text(this.defText)
+            .fontSize(14.5)
+            .lineHeight(23)
+            .fontColor(this.textColor())
+            .width('100%')
+        }
+        .scrollBar(BarState.Off)
+        .height(150)
+        .padding({ left: 20, right: 20 })
+      }
+
+      Row() {
+        Button('在维基词典中打开')
+          .width('100%')
+          .height(44)
+          .fontSize(15)
+          .backgroundColor($r('sys.color.comp_background_secondary'))
+          .fontColor(this.textColor())
+          .borderRadius(22)
+          .onClick(() => {
+            this.openExternal('https://zh.wiktionary.org/wiki/' + encodeURIComponent(this.defWord));
+          })
+      }
+      .width('100%')
+      .padding({ left: 20, right: 20, bottom: 16 })
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 目录抽屉内容：结构与原版一致——顶部条目标题 + 章节列表，二级章节右缩进 */
+  @Builder
+  tocDrawer() {
+    Column() {
+      Row({ space: 8 }) {
+        Column({ space: 3 }) {
+          Text('目录')
+            .fontSize(20)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.textColor())
+          Text(this.displayTitle)
+            .fontSize(11.5)
+            .fontColor(this.faintTextColor())
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        Stack({ alignContent: Alignment.Center }) {
+          WpIcon({ iconName: 'close', iconSize: 17, iconColor: $r('sys.color.font_secondary') })
+        }
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor($r('sys.color.comp_background_tertiary'))
+        .onClick(() => {
+          WpHaptic.tap();
+          this.dismissDrawer();
+        })
+      }
+      .width('100%')
+      .padding({ left: 20, right: 14, top: 56 + this.topInset + 14, bottom: 10 })
+      .alignItems(VerticalAlign.Center)
+
+      Divider()
+        .color($r('sys.color.comp_divider'))
 
       if (this.tocSections.length === 0) {
         Text('该条目没有可跳转的章节')
@@ -1138,35 +2026,50 @@ export struct WpArticlePage {
         List() {
           ForEach(this.tocSections, (sec: WpParseSection) => {
             ListItem() {
-              Text(sec.line)
-                .fontSize(sec.toclevel > 1 ? 14 : 15)
-                .fontWeight(this.isCurrentSection(sec) ? FontWeight.Medium
-                  : (sec.toclevel > 1 ? FontWeight.Normal : FontWeight.Medium))
-                .fontColor(this.isCurrentSection(sec) ? this.linkTextColor() : this.textColor())
-                .width('100%')
-                .padding({ left: 20 + (sec.toclevel - 1) * 16, right: 20, top: 11, bottom: 11 })
-                .border({
-                  width: { left: 2 },
-                  color: this.isCurrentSection(sec) ? this.linkTextColor() : Color.Transparent
-                })
-                .onClick(() => {
-                  this.showToc = false;
-                  this.scrollToAnchor(sec.anchor === undefined ? sec.line : sec.anchor);
-                })
+              Row({ space: 8 }) {
+                Text(sec.line)
+                  .fontSize(sec.toclevel > 1 ? 14 : 15)
+                  .fontWeight(this.isCurrentSection(sec) ? FontWeight.Medium
+                    : (sec.toclevel > 1 ? FontWeight.Normal : FontWeight.Medium))
+                  .fontColor(this.isCurrentSection(sec) ? this.linkTextColor() : this.textColor())
+                  .layoutWeight(1)
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .onClick(() => {
+                    this.dismissDrawer();
+                    this.scrollToAnchor(sec.anchor === undefined ? sec.line : sec.anchor);
+                  })
+                // 章节编辑：只把这一节的 wikitext 交给编辑器，保存时折回全文
+                Text('编辑')
+                  .fontSize(12)
+                  .fontColor(this.faintTextColor())
+                  .padding({ left: 10, right: 4, top: 6, bottom: 6 })
+                  .onClick(() => {
+                    WpHaptic.tap();
+                    const heading: string = sec.line;
+                    this.dismissDrawer();
+                    WpNav.openEdit(this.langCode, this.articleTitle, '', heading);
+                  })
+              }
+              .width('100%')
+              .padding({ left: 20 + (sec.toclevel - 1) * 16, right: 16, top: 10, bottom: 10 })
+              .border({
+                width: { left: 2 },
+                color: this.isCurrentSection(sec) ? this.linkTextColor() : Color.Transparent
+              })
             }
-          }, (sec: WpParseSection) => 'toc_' + sec.index)
+          }, (sec: WpParseSection) => 'tocd_' + sec.index)
         }
         .layoutWeight(1)
         .width('100%')
         .scrollBar(BarState.Off)
         .clip(true)
       }
-      Column().height(this.bottomInset)
+      Column().height(this.bottomInset + 8)
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.surfaceColor())
-    .borderRadius({ topLeft: 20, topRight: 20 })
+    .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -1178,13 +2081,6 @@ export struct WpArticlePage {
           .fontWeight(FontWeight.Bold)
           .fontColor(this.textColor())
           .layoutWeight(1)
-        Text('✕')
-          .fontSize(14)
-          .fontColor(this.faintTextColor())
-          .padding(8)
-          .onClick(() => {
-            this.showFont = false;
-          })
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
@@ -1197,13 +2093,13 @@ export struct WpArticlePage {
           .height(36)
           .textAlign(TextAlign.Center)
           .borderRadius(18)
-          .backgroundColor($r('app.color.wp_chip_bg'))
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
           .onClick(() => {
             WpStore.setFontScale(Math.max(0.85, Math.round((this.fontScale - 0.1) * 100) / 100));
           })
         Slider({ value: this.fontScale, min: 0.85, max: 1.5, step: 0.05, style: SliderStyle.OutSet })
           .layoutWeight(1)
-          .trackColor($r('app.color.wp_chip_bg'))
+          .trackColor($r('sys.color.comp_background_tertiary'))
           .selectedColor($r('app.color.wp_brand'))
           .blockColor($r('app.color.wp_brand'))
           .onChange((value: number) => {
@@ -1216,7 +2112,7 @@ export struct WpArticlePage {
           .height(36)
           .textAlign(TextAlign.Center)
           .borderRadius(18)
-          .backgroundColor($r('app.color.wp_chip_bg'))
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
           .onClick(() => {
             WpStore.setFontScale(Math.min(1.5, Math.round((this.fontScale + 0.1) * 100) / 100));
           })
@@ -1233,8 +2129,6 @@ export struct WpArticlePage {
     }
     .width('100%')
     .padding({ left: 20, right: 20, top: 20 })
-    .backgroundColor(this.surfaceColor())
-    .borderRadius({ topLeft: 20, topRight: 20 })
   }
 
   /** 一个块的纯文本，用来判断查找是否命中 */
@@ -1430,7 +2324,9 @@ export struct WpArticlePage {
                 .fontSize(16)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.textColor())
-              Text('请检查网络连接，或确认该条目在当前语言版本中存在')
+              Text(WpHttp.lastStatus === 429 ?
+              '维基接口刚才限流了（请求过于频繁），等十几秒再点「重新加载」' :
+              '请检查网络连接，或确认该条目在当前语言版本中存在')
                 .fontSize(13)
                 .fontColor(this.faintTextColor())
                 .textAlign(TextAlign.Center)
@@ -1439,7 +2335,7 @@ export struct WpArticlePage {
                 .fontSize(14)
                 .height(40)
                 .backgroundColor($r('app.color.wp_brand'))
-                .fontColor(Color.White)
+                .fontColor($r('app.color.wp_on_brand'))
                 .onClick(() => {
                   this.loading = true;
                   this.failed = false;
@@ -1456,7 +2352,7 @@ export struct WpArticlePage {
               anchor: this.bodyAnchor,
               scroller: this.bodyScroller,
               title: this.displayTitle,
-              desc: this.articleDesc,
+              desc: this.uiDesc(),
               findQuery: this.findQuery,
               headerPad: this.showFind ? 112 : 56,
               onLink: (href: string) => {
@@ -1465,6 +2361,18 @@ export struct WpArticlePage {
                 onImage: (url: string, caption: string) => {
                   this.onImageTap(url, caption);
                 },
+              onRef: (href: string, label: string) => {
+                this.onRefTap(href, label);
+              },
+              onDefine: (word: string) => {
+                this.openDefine(word);
+              },
+              onNewTab: (href: string) => {
+                this.openLinkInNewTab(href);
+              },
+              onCopyLink: (href: string) => {
+                this.copyLinkOf(href);
+              },
               onScrollY: (y: number) => {
                 this.applyScrollY(y);
               },
@@ -1512,6 +2420,7 @@ export struct WpArticlePage {
               })
               .onPageEnd(() => {
                 this.loadedOnce = true;
+                this.bindImageClick();
                 this.getUIContext().animateTo({ duration: WpMotion.base, curve: Curve.Friction }, () => {
                   this.contentOpacity = 1;
                 });
@@ -1533,178 +2442,141 @@ export struct WpArticlePage {
         // 原生正文自己留让位（正文要能从标题栏底下穿过，材质才有内容可采样）；Web 正文仍由外层让位
         .padding({ top: this.useNative ? 0 : 56 + this.topInset })
 
+        // 参考文献浮动卡：点正文里的上标弹出，四周都离开屏幕边缘
+        if (this.showRef) {
+          Stack() {
+            Column() {
+              this.refCard()
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16 })
+          }
+          .width('100%')
+          .height('100%')
+          .padding({ bottom: this.bottomInset + 110 })
+          .alignContent(Alignment.Bottom)
+          .hitTestBehavior(HitTestMode.Transparent)
+        }
+
         Column() {
-          this.bottomBar()
+          // 两个分支只差收藏状态：切换分支才能让底栏五颗图标整体重建，
+          // 否则 @Builder 内的 tabBar 内容不会跟着 saved 更新
+          if (this.saved) {
+            this.bottomBar()
+          } else {
+            this.bottomBar()
+          }
         }
         .width('100%')
         .padding({ bottom: 0 })
-        .onClick((e: ClickEvent) => {
-          // 悬浮页签自身的点击不可靠，这里按横向四等分直接派发
-          if (this.vpW > 0) {
-            const idx: number = Math.min(3, Math.max(0, Math.floor(e.x / (this.vpW / 4))));
-            this.onTool(idx);
-          }
-        })
         .visibility(this.loading || this.failed ? Visibility.Hidden : Visibility.Visible)
         .translate({ y: this.barHide ? WpMotion.drop : 0 })
-        .opacity(this.barHide ? 0 : 1)
+        .opacity(this.barHide || this.showToc ? 0 : 1)
 
-        if (this.showToc || this.showFont) {
+        // 目录抽屉：遮罩 + 面板同步跟手，面板用系统模糊材质（不画玻璃条）
+        if (this.drawerX < this.drawerWidth() - 0.5) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#000000')
+            .opacity(0.38 * (1 - this.drawerX / this.drawerWidth()))
+            .onClick(() => {
+              WpHaptic.tap();
+              this.dismissDrawer();
+            })
+        }
+        if (this.drawerX < this.drawerWidth() - 0.5) {
           Column() {
-            if (this.showToc) {
-              Column() {
-                this.tocSheet()
-              }
-              .width('100%')
-              .height('58%')
-              .backgroundColor(this.surfaceColor())
-              .borderRadius({ topLeft: 22, topRight: 22 })
-              .padding({ bottom: this.bottomInset + 8 })
-              .onClick(() => {
+            this.tocDrawer()
+          }
+          .width(this.drawerWidth())
+          .height('100%')
+          .translate({ x: this.drawerX })
+          .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, {
+            colorMode: ThemeColorMode.SYSTEM,
+            adaptiveColor: AdaptiveColor.AVERAGE
+          })
+          .backgroundColor(this.dark ? '#B8000000' : '#B8FFFFFF')
+          .borderRadius({ topLeft: 26, bottomLeft: 26 })
+          .clip(true)
+          .shadow({ radius: 28, color: '#40000000', offsetX: -8, offsetY: 0 })
+          // 抽屉内部右滑也能推回去
+          .parallelGesture(
+            PanGesture({ direction: PanDirection.Right, distance: 6 })
+              .onActionStart(() => {
+                this.dragBase = this.drawerX;
               })
-              .transition(TransitionEffect.move(TransitionEdge.BOTTOM)
-                .animation({ duration: WpMotion.slow, curve: WpMotion.soft }))
-            } else {
-              Column() {
-                this.fontSheet()
-              }
-              .width('100%')
-              .height(268)
-              .backgroundColor(this.surfaceColor())
-              .borderRadius({ topLeft: 22, topRight: 22 })
-              .padding({ bottom: this.bottomInset + 8 })
-              .onClick(() => {
+              .onActionUpdate((e: GestureEvent) => {
+                const w0: number = this.drawerWidth();
+                this.drawerX = Math.min(w0, Math.max(0, this.dragBase + e.offsetX));
               })
-              .transition(TransitionEffect.move(TransitionEdge.BOTTOM)
-                .animation({ duration: WpMotion.slow, curve: WpMotion.soft }))
-            }
-          }
-          .width('100%')
-          .height('100%')
-          .backgroundColor('#66000000')
-          .justifyContent(FlexAlign.End)
-          .transition(TransitionEffect.OPACITY.animation({ duration: WpMotion.quick }))
-          .onClick(() => {
-            this.showToc = false;
-            this.showFont = false;
-          })
+              .onActionEnd((e: GestureEvent) => {
+                if (this.drawerX >= this.drawerWidth() - 1) {
+                  return;
+                }
+                this.snapDrawer(e.velocityX);
+              })
+          )
         }
 
-        if (this.showRelated) {
-          Column() {
-            Column() {
-              this.relatedSheet()
-            }
-            .width('100%')
-            .height('58%')
-            .backgroundColor(this.surfaceColor())
-            .borderRadius({ topLeft: 22, topRight: 22 })
-            .padding({ bottom: this.bottomInset + 8 })
-            .onClick(() => {
-            })
-            .transition(TransitionEffect.move(TransitionEdge.BOTTOM)
-              .animation({ duration: WpMotion.slow, curve: WpMotion.soft }))
-          }
-          .width('100%')
-          .height('100%')
-          .backgroundColor('#66000000')
-          .justifyContent(FlexAlign.End)
-          .transition(TransitionEffect.OPACITY.animation({ duration: WpMotion.quick }))
-          .onClick(() => {
-            this.showRelated = false;
-          })
-        }
-
-        if (this.showRef) {
-          Column() {
-            this.refCard()
-          }
-          .width('100%')
-          .padding({ left: 16, right: 16, bottom: this.bottomInset + 76 })
-          .transition(TransitionEffect.move(TransitionEdge.BOTTOM)
-            .combine(TransitionEffect.OPACITY)
-            .animation({ duration: WpMotion.base, curve: WpMotion.soft }))
-        }
-
-        if (this.showLists) {
-          Column() {
-            Column() {
-              this.listSheet()
-            }
-            .width('100%')
-            .height('56%')
-            .backgroundColor(this.surfaceColor())
-            .borderRadius({ topLeft: 22, topRight: 22 })
-            .padding({ bottom: this.bottomInset + 8 })
-            .onClick(() => {
-            })
-            .transition(TransitionEffect.move(TransitionEdge.BOTTOM)
-              .animation({ duration: WpMotion.slow, curve: WpMotion.soft }))
-          }
-          .width('100%')
-          .height('100%')
-          .backgroundColor('#66000000')
-          .justifyContent(FlexAlign.End)
-          .transition(TransitionEffect.OPACITY.animation({ duration: WpMotion.quick }))
-          .onClick(() => {
-            this.showLists = false;
-          })
-        }
-
-        if (this.showLangs) {
-          Column() {
-            Column() {
-              this.langSheet()
-            }
-            .width('100%')
-            .height('62%')
-            .backgroundColor(this.surfaceColor())
-            .borderRadius({ topLeft: 22, topRight: 22 })
-            .padding({ bottom: this.bottomInset + 8 })
-            .onClick(() => {
-            })
-            .transition(TransitionEffect.move(TransitionEdge.BOTTOM)
-              .animation({ duration: WpMotion.slow, curve: WpMotion.soft }))
-          }
-          .width('100%')
-          .height('100%')
-          .backgroundColor('#66000000')
-          .justifyContent(FlexAlign.End)
-          .transition(TransitionEffect.OPACITY.animation({ duration: WpMotion.quick }))
-          .onClick(() => {
-            this.showLangs = false;
-          })
-        }
-
-        if (this.showMore) {
-          Column() {
-            Column() {
-              this.moreMenu()
-            }
-            .width(190)
-            .margin({ top: this.topInset + 52, right: 12 })
-            .onClick(() => {
-            })
-            .transition(TransitionEffect.asymmetric(
-              TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.92, y: 0.92 }))
-                .animation({ duration: WpMotion.base, curve: WpMotion.soft }),
-              TransitionEffect.OPACITY.animation({ duration: WpMotion.quick })))
-          }
-          .width('100%')
-          .height('100%')
-          .backgroundColor('#33000000')
-          .alignItems(HorizontalAlign.End)
-          .justifyContent(FlexAlign.Start)
-          .transition(TransitionEffect.OPACITY.animation({ duration: WpMotion.quick }))
-          .onClick(() => {
-            this.showMore = false;
-          })
-        }
       }
       .width('100%')
       .height('100%')
       .backgroundColor(this.bgColor())
     }
+    .onShown(() => {
+      AppStorage.setOrCreate('wpDetailOpen', true);
+      if (this.readStart === 0) {
+        this.readStart = Date.now();
+      }
+    })
+    // 目录抽屉：右半屏起手左划，逐帧跟手；已展开时任意位置都能继续拖
+    .parallelGesture(
+      PanGesture({ direction: PanDirection.Left, distance: 6 })
+        .onActionStart((e: GestureEvent) => {
+          this.edgeStart = e.fingerList.length > 0 ? e.fingerList[0].localX : 0;
+          this.dragBase = this.drawerClosed() ? this.drawerWidth() : this.drawerX;
+          this.drawDrag = this.vpW > 0 && (!this.drawerClosed() || this.edgeStart > this.vpW * 0.48);
+        })
+        .onActionUpdate((e: GestureEvent) => {
+          if (!this.drawDrag) {
+            return;
+          }
+          const w0: number = this.drawerWidth();
+          this.drawerX = Math.min(w0, Math.max(0, this.dragBase + e.offsetX));
+          if (!this.showToc) {
+            this.showToc = true;
+          }
+        })
+        .onActionEnd((e: GestureEvent) => {
+          const was: boolean = this.drawDrag;
+          this.drawDrag = false;
+          if (!was || this.drawerX >= this.drawerWidth() - 1) {
+            return;
+          }
+          WpHaptic.tap();
+          this.snapDrawer(e.velocityX);
+        })
+        .onActionCancel(() => {
+          this.drawDrag = false;
+        })
+    )
+    .onHidden(() => {
+      AppStorage.setOrCreate('wpDetailOpen', false);
+      this.settleReading();
+    })
+    // 五个底部面板统一交给系统半模态：圆角、拖拽条、关闭键、形变与遮罩全部原生
+    .bindSheet(this.sheetOn, this.articleSheet, {
+      height: this.sheetHeight(),
+      dragBar: true,
+      showClose: true,
+      backgroundColor: this.surfaceColor(),
+      blurStyle: BlurStyle.COMPONENT_THICK,
+      preferType: SheetType.BOTTOM,
+      onDisappear: () => {
+        this.closeSheet();
+      }
+    })
     .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .title(this.topBar(), {
       barStyle: BarStyle.STACK,
@@ -1719,5 +2591,3 @@ export struct WpArticlePage {
     .backgroundColor(this.bgColor())
   }
 }
-
-

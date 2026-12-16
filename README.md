@@ -28,7 +28,9 @@ Wikipedia 的 HarmonyOS 原生客户端。界面、导航、列表、底栏全�
 - 底栏是系统悬浮页签：`barFloatingStyle({ systemMaterial: ImmersiveMaterial })`，折射、边缘高光、阴影、沉降遮罩全由系统合成；左右 14vp 边距、64vp 高度
 - 上滑收起、下滑浮现：`barHeight` 动画 + 隐藏时同时撤掉 `barFloatingStyle`，不留底板残影
 - 二级页标题栏走 `scrollEffectOptions: { scrollEffectType: GRADUAL_BLUR }`，内容滚到栏下才渐显模糊
-- 「界面材质」档位（轻薄 / 标准 / 厚重）映射到 `uiMaterial.ImmersiveMaterial` 的 THIN / REGULAR / ULTRA_THICK，改完即时生效并持久化
+- 「界面材质」档位（极薄 / 轻薄 / 标准 / 厚重 / 极厚）映射到 `uiMaterial.ImmersiveStyle` 五档，四个分面（标题栏 / 底栏 / 面板 / 对话框）各自可调，改完即时生效并持久化
+- 材质统一开启 `interactive`（按压形变）与 `lightEffect`（按压点光源、材质流光、光随指动），由系统按设备算力自动降级；低算力设备退化为同档磨砂
+- 光感预设「精美 / 轻柔 / 流畅」一键设置四个分面；材质页顶部显示沉浸光感可用性与算力档说明
 
 **阅读**
 
@@ -55,7 +57,7 @@ Wikipedia 的 HarmonyOS 原生客户端。界面、导航、列表、底栏全�
 ## 环境
 
 - HarmonyOS 6.0.0 (API 20) 及以上，`deviceTypes: ["phone"]`
-- 包名 `org.wikipedia.harmony`，版本 1.0.0 (1000000)
+- 包名 `org.wikipedia.harmony`，版本 1.2.0 (1200000)
 - DevEco Studio 5.0 及以上；本项目在 API 26 SDK 上构建
 
 ## 构建

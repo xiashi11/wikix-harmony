@@ -22,11 +22,11 @@ export struct WpSectionHeader {
         Text(this.title)
           .fontSize(WpFont.s(this.plain ? 13 : 20))
           .fontWeight(this.plain ? FontWeight.Medium : FontWeight.Bold)
-          .fontColor(this.plain ? $r('app.color.wp_text_tertiary') : $r('app.color.wp_text'))
+          .fontColor(this.plain ? $r('sys.color.font_tertiary') : $r('sys.color.font_primary'))
         if (this.subtitle.length > 0) {
           Text(this.subtitle)
             .fontSize(WpFont.s(12))
-            .fontColor($r('app.color.wp_text_tertiary'))
+            .fontColor($r('sys.color.font_tertiary'))
         }
       }
       .alignItems(HorizontalAlign.Start)
@@ -71,27 +71,27 @@ export struct WpArticleRow {
             .height(this.compact ? 52 : 64)
             .borderRadius(10)
             .objectFit(ImageFit.Cover)
-            .backgroundColor($r('app.color.wp_skeleton'))
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
             .alt($r('app.media.startIcon'))
         }
         Column({ space: 4 }) {
           Text(this.rowTitle)
             .fontSize(WpFont.s(this.compact ? 15 : 16))
             .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.wp_text'))
+            .fontColor($r('sys.color.font_primary'))
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.rowDescription.length > 0) {
             Text(this.rowDescription)
               .fontSize(WpFont.s(13))
-              .fontColor($r('app.color.wp_text_secondary'))
+              .fontColor($r('sys.color.font_secondary'))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
           if (this.rowSubtitle.length > 0) {
             Text(this.rowSubtitle)
               .fontSize(WpFont.s(12))
-              .fontColor($r('app.color.wp_text_tertiary'))
+              .fontColor($r('sys.color.font_tertiary'))
               .maxLines(2)
               .lineHeight(18)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -103,7 +103,7 @@ export struct WpArticleRow {
         if (this.rowTrailing.length > 0) {
           Text(this.rowTrailing)
             .fontSize(WpFont.s(12))
-            .fontColor($r('app.color.wp_text_tertiary'))
+            .fontColor($r('sys.color.font_tertiary'))
         }
       }
       .width('100%')
@@ -112,12 +112,12 @@ export struct WpArticleRow {
 
       if (this.showDivider) {
         Divider()
-          .color($r('app.color.wp_divider'))
+          .color($r('sys.color.comp_divider'))
           .margin({ left: this.rowThumb.length > 0 ? (this.compact ? 64 : 76) : 0 })
       }
     }
     .width('100%')
-    .backgroundColor(this.pressed ? $r('app.color.wp_chip_bg') : Color.Transparent)
+    .backgroundColor(this.pressed ? $r('sys.color.comp_background_tertiary') : Color.Transparent)
     .scale({ x: this.pressed ? 0.985 : 1, y: this.pressed ? 0.985 : 1 })
     .animation({ duration: WpMotion.instant, curve: Curve.Friction })
     .onTouch((event: TouchEvent) => {
@@ -144,21 +144,21 @@ export struct WpEmptyView {
   build() {
     Column({ space: 10 }) {
       if (this.icon.length > 0) {
-        WpIcon({ iconName: this.icon, iconSize: 40, iconColor: $r('app.color.wp_text_tertiary') })
+        WpIcon({ iconName: this.icon, iconSize: 40, iconColor: $r('sys.color.font_tertiary') })
           .margin({ bottom: 4 })
       } else {
         Text(this.glyph)
           .fontSize(44)
-          .fontColor($r('app.color.wp_text_tertiary'))
+          .fontColor($r('sys.color.font_tertiary'))
       }
       Text(this.emptyTitle)
         .fontSize(WpFont.s(16))
         .fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.wp_text'))
+        .fontColor($r('sys.color.font_primary'))
       if (this.emptyHint.length > 0) {
         Text(this.emptyHint)
           .fontSize(WpFont.s(13))
-          .fontColor($r('app.color.wp_text_tertiary'))
+          .fontColor($r('sys.color.font_tertiary'))
           .textAlign(TextAlign.Center)
           .padding({ left: 32, right: 32 })
       }
@@ -190,7 +190,7 @@ export struct WpSkeletonBlock {
       .width('100%')
       .height(this.blockHeight)
       .borderRadius(this.blockRadius)
-      .backgroundColor($r('app.color.wp_skeleton'))
+      .backgroundColor($r('sys.color.comp_background_tertiary'))
       .opacity(this.pulse)
   }
 }
@@ -205,8 +205,8 @@ export struct WpChip {
   build() {
     Text(this.chipLabel)
       .fontSize(13)
-      .fontColor(this.active ? $r('app.color.wp_brand') : $r('app.color.wp_text_secondary'))
-      .backgroundColor(this.active ? $r('app.color.wp_brand_soft') : $r('app.color.wp_chip_bg'))
+      .fontColor(this.active ? $r('app.color.wp_brand') : $r('sys.color.font_secondary'))
+      .backgroundColor(this.active ? $r('app.color.wp_brand_soft') : $r('sys.color.comp_background_tertiary'))
       .padding({ left: 12, right: 12, top: 7, bottom: 7 })
       .borderRadius(16)
       .onClick(() => {

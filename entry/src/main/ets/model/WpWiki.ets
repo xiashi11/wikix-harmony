@@ -1,0 +1,581 @@
+import { WpApi } from './WpApi';
+import { WpAuth } from '../common/WpAuth';
+import { WpHttp } from '../common/WpHttp';
+import { WpStore } from './WpStore';
+import { WpParsePayload, WpParseSection, WpSyncRow } from './WpModels';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+
+/** 监视列表项 */
+export class WpWatchItem {
+  title: string = '';
+  /** 该条目是否在本地阅读列表里（仅用于列表页展示，不参与判定） */
+  saved: boolean = false;
+
+  constructor(title: string) {
+    this.title = title;
+  }
+}
+
+/** 监视列表拉取结果：空列表和拉取失败要分开，别都显示「空」 */
+export class WpWatchResult {
+  items: WpWatchItem[] = [];
+  error: string = '';
+}
+
+/** 远端阅读列表 */
+export class WpRemoteList {
+  id: string = '';
+  name: string = '';
+}
+
+/** 远端列表里的一条（ReadingLists 的 readinglistentries 返回结构） */
+export class WpRemoteEntry {
+  /** 条目在远端列表里的 id，删除时要用 */
+  id: string = '';
+  listId: string = '';
+  project: string = '';
+  title: string = '';
+  /** 从 project 解析出的语言前缀，例如 https://zh.wikipedia.org → zh */
+  lang(): string {
+    const m: RegExpMatchArray | null = this.project.match(/https?:\/\/([a-z\-]+)\./);
+    return m !== null && m.length > 1 ? m[1] : 'zh';
+  }
+}
+
+/** 讨论页里的一个话题（按二级标题切） */
+export class WpTalkTopic {
+  title: string = '';
+  html: string = '';
+
+  constructor(title: string, html: string) {
+    this.title = title;
+    this.html = html;
+  }
+}
+
+/**
+ * 账号侧的 MediaWiki 写操作：讨论页读取与追加、wikitext 编辑、监视列表、阅读列表同步。
+ * 全部走 WpAuth 的会话（cookie + csrf），未登录时调用会直接返回错误文案。
+ */
+export class WpWiki {
+  // ── 讨论页 ────────────────────────────────────────────────
+  static talkTitle(title: string): string {
+    return 'Talk:' + title;
+  }
+
+  /** 讨论页正文（HTML）。条目没有讨论页时 parse 会返回 missing，调用方据此显示"还没有讨论" */
+  static async talkDoc(lang: string, title: string): Promise<WpParsePayload | null> {
+    return await WpApi.parse(lang, WpWiki.talkTitle(title));
+  }
+
+  /** 在讨论页末尾开新话题（section=new，签名用 ~~~~ 由服务端展开） */
+  static async addTopic(lang: string, title: string, heading: string, body: string): Promise<string> {
+    if (!WpAuth.signedIn()) {
+      return '先登录才能发言';
+    }
+    const token: string = await WpAuth.csrf();
+    if (token.length === 0) {
+      return '取不到编辑令牌，请重新登录';
+    }
+    const text: string = '== ' + heading.trim() + ' ==\n' + body.trim() + ' ~~~~';
+    const form: string = 'action=edit&format=json&formatversion=2&assert=user' +
+      '&title=' + encodeURIComponent(WpWiki.talkTitle(title)) +
+      '&section=new&summary=' + encodeURIComponent('回复：' + heading.trim()) +
+      '&text=' + encodeURIComponent(text) +
+      '&token=' + encodeURIComponent(token);
+    return await WpWiki.finishEdit(form);
+  }
+
+  // ── 编辑 ──────────────────────────────────────────────────
+  /** wikitext 原文（含"条目不存在"的情况；读操作不需要登录，直接走条目所在语言站点） */
+  static async wikitext(lang: string, title: string): Promise<string> {
+    const url: string = WpApi.baseUrl(lang) + '/w/api.php?action=parse&format=json&formatversion=2' +
+      '&page=' + encodeURIComponent(title) + '&prop=wikitext&redirects=1';
+    const raw: string = await WpHttp.getText(url);
+    if (raw.length === 0) {
+      return '';
+    }
+    const m: RegExpMatchArray | null = raw.match(/"wikitext"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+    if (m === null || m.length < 2) {
+      return '';
+    }
+    try {
+      return JSON.parse('"' + m[1] + '"') as string;
+    } catch (err) {
+      return m[1];
+    }
+  }
+
+  /** 保存编辑：成功返回空串 */
+  static async save(lang: string, title: string, text: string, summary: string): Promise<string> {
+    if (!WpAuth.signedIn()) {
+      return '先登录才能保存';
+    }
+    const token: string = await WpAuth.csrf();
+    if (token.length === 0) {
+      return '取不到编辑令牌，请重新登录';
+    }
+    const form: string = 'action=edit&format=json&formatversion=2&assert=user' +
+      '&title=' + encodeURIComponent(title) +
+      '&text=' + encodeURIComponent(text) +
+      '&summary=' + encodeURIComponent(summary.length > 0 ? summary : '通过 WikiX 编辑') +
+      '&token=' + encodeURIComponent(token);
+    return await WpWiki.finishEdit(form);
+  }
+
+  private static async finishEdit(form: string): Promise<string> {
+    const raw: string = await WpAuth.apiPost(form);
+    if (raw.length === 0) {
+      return '没有收到服务器响应，请检查网络或代理';
+    }
+    const err: RegExpMatchArray | null = raw.match(/"code"\s*:\s*"([^"]+)"/);
+    if (err !== null && err.length > 1) {
+      return WpWiki.explainCode(err[1], raw);
+    }
+    if (raw.indexOf('"result":"Success"') >= 0) {
+      return '';
+    }
+    const info: RegExpMatchArray | null = raw.match(/"info"\s*:\s*"([^"]+)"/);
+    if (info !== null && info.length > 1) {
+      return info[1];
+    }
+    return '';
+  }
+
+  private static explainCode(code: string, raw: string): string {
+    if (code === 'protectedpage') {
+      return '这个页面被保护了，当前账号不能编辑';
+    }
+    if (code === 'badtoken' || code === 'notloggedin') {
+      return '登录状态失效了，请重新登录';
+    }
+    if (code === 'blocked') {
+      return '该账号被封禁，不能编辑';
+    }
+    if (code === 'abusefilter-disallowed') {
+      return '内容触发了站点的防滥用过滤器';
+    }
+    const info: RegExpMatchArray | null = raw.match(/"info"\s*:\s*"([^"]+)"/);
+    if (info !== null && info.length > 1) {
+      return info[1];
+    }
+    return '保存失败：' + code;
+  }
+
+  // ── 监视列表 ──────────────────────────────────────────────
+  static async watchlist(lang: string, limit: number): Promise<WpWatchResult> {
+    const res: WpWatchResult = new WpWatchResult();
+    if (!WpAuth.signedIn()) {
+      res.error = '先登录才能查看监视列表';
+      return res;
+    }
+    const raw: string = await WpAuth.apiGet('action=query&format=json&formatversion=2&list=watchlistraw' +
+      '&wrlimit=' + limit.toString() + '&wrnamespace=0%7C1');
+    if (raw.length === 0) {
+      res.error = '没有收到服务器响应，检查一下网络后再刷新';
+      return res;
+    }
+    const err: RegExpMatchArray | null = raw.match(/"code"\s*:\s*"([^"]+)"/);
+    if (err !== null && err.length > 1) {
+      res.error = '读取监视列表失败：' + err[1];
+      hilog.warn(0x0101, 'WpWatch', 'watchlistraw error %{public}s', raw.substring(0, Math.min(200, raw.length)));
+      return res;
+    }
+    const re: RegExp = new RegExp('"title"\\s*:\\s*"([^"]+)"', 'g');
+    let m: RegExpExecArray | null = re.exec(raw);
+    while (m !== null) {
+      res.items.push(new WpWatchItem(m[1]));
+      m = re.exec(raw);
+    }
+    return res;
+  }
+
+  /** 该条目当前是否在监视列表里（需要登录；拿不到就按未监视处理） */
+  static async isWatched(lang: string, title: string): Promise<boolean> {
+    if (!WpAuth.signedIn()) {
+      return false;
+    }
+    const raw: string = await WpAuth.apiGet('action=query&format=json&formatversion=2' +
+      '&prop=info&inprop=watched&titles=' + encodeURIComponent(title));
+    // 注意：inprop=watched 对没监视的页面也会回 "watched":false，不能只看键在不在
+    return new RegExp('"watched"\\s*:\\s*true').test(raw);
+  }
+
+  /** 加入 / 移除监视：成功返回空串 */
+  static async setWatch(lang: string, title: string, on: boolean): Promise<string> {
+    if (!WpAuth.signedIn()) {
+      return '先登录才能监视条目';
+    }
+    const token: string = await WpAuth.csrf();
+    if (token.length === 0) {
+      return '取不到编辑令牌，请重新登录';
+    }
+    const form: string = 'action=watch&format=json&formatversion=2&assert=user' +
+      '&titles=' + encodeURIComponent(title) +
+      (on ? '' : '&unwatch=1') +
+      '&token=' + encodeURIComponent(token);
+    const raw: string = await WpAuth.apiPost(form);
+    if (raw.length === 0) {
+      return '没有收到服务器响应';
+    }
+    const err: RegExpMatchArray | null = raw.match(/"code"\s*:\s*"([^"]+)"/);
+    if (err !== null && err.length > 1) {
+      return WpWiki.explainCode(err[1], raw);
+    }
+    return '';
+  }
+
+  // ── 阅读列表同步（ReadingLists 扩展）────────────────────────
+  // 接口分工（2026-12 实测 paraminfo）：
+  //   读列表  action=query&meta=readinglists
+  //   读条目  action=query&list=readinglistentries
+  //   写      action=readinglists&command=setup|create|createentry|deleteentry（必须 POST + csrf）
+  // 之前用 command=list 读、command=add 写，两个命令都不存在，所以永远是「没同步」。
+
+  /** 远端有哪些列表 */
+  static async remoteLists(): Promise<WpRemoteList[]> {
+    const out: WpRemoteList[] = [];
+    if (!WpAuth.signedIn()) {
+      return out;
+    }
+    const raw: string = await WpAuth.apiGet('action=query&meta=readinglists&format=json&formatversion=2');
+    if (raw.length === 0) {
+      return out;
+    }
+    try {
+      const env: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
+      const q: Object = env['query'];
+      if (q === undefined) {
+        return out;
+      }
+      const qq: Record<string, Object> = q as Record<string, Object>;
+      const lists: Object = qq['readinglists'];
+      if (lists === undefined) {
+        return out;
+      }
+      const arr: Object[] = lists as Object[];
+      for (const one of arr) {
+        const item: Record<string, Object> = one as Record<string, Object>;
+        const it: WpRemoteList = new WpRemoteList();
+        it.id = (item['id'] !== undefined ? item['id'] : 0).toString();
+        it.name = item['name'] !== undefined ? item['name'] as string : '';
+        // 账号里的默认列表在 API 里叫 default，本地叫「默认列表」，名字对齐才不会被并成两个列表
+        if (it.name === 'default') {
+          it.name = '默认列表';
+        }
+        out.push(it);
+      }
+    } catch (err) {
+      return out;
+    }
+    return out;
+  }
+
+  /** 远端所有列表里的条目（每项带 listId + project + title） */
+  static async remoteEntries(): Promise<WpRemoteEntry[]> {
+    const out: WpRemoteEntry[] = [];
+    if (!WpAuth.signedIn()) {
+      return out;
+    }
+    // readinglistentries 一页最多回 10 条，必须顺着 rlecontinue 翻完，否则账号里有 39 条也只拉回 10 条
+    let cont: string = '';
+    for (let page = 0; page < 60; page++) {
+      let params: string = 'action=query&list=readinglistentries&rllimit=max&format=json&formatversion=2';
+      if (cont.length > 0) {
+        params = params + '&rlecontinue=' + encodeURIComponent(cont);
+      }
+      const raw: string = await WpAuth.apiGet(params);
+      if (raw.length === 0) {
+        hilog.warn(0x0101, 'WpWiki', 'rle page=%{public}d empty body', page);
+        break;
+      }
+      let next: string = '';
+      let batch: number = 0;
+      try {
+        const env: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
+        const q: Object = env['query'];
+        if (q !== undefined) {
+          const qq: Record<string, Object> = q as Record<string, Object>;
+          const rows: Object = qq['readinglistentries'];
+          if (rows !== undefined) {
+            const arr: Object[] = rows as Object[];
+            batch = arr.length;
+            for (const one of arr) {
+              const item: Record<string, Object> = one as Record<string, Object>;
+              const e: WpRemoteEntry = new WpRemoteEntry();
+              e.id = (item['id'] !== undefined ? item['id'] : 0).toString();
+              e.listId = (item['listId'] !== undefined ? item['listId'] : 0).toString();
+              e.project = item['project'] !== undefined ? item['project'] as string : '';
+              e.title = item['title'] !== undefined ? item['title'] as string : '';
+              if (e.title.length > 0) {
+                out.push(e);
+              }
+            }
+          }
+        }
+        const contBox: Object = env['continue'];
+        if (contBox !== undefined) {
+          const cc: Record<string, Object> = contBox as Record<string, Object>;
+          const rle: Object = cc['rlecontinue'];
+          if (rle !== undefined) {
+            next = rle as string;
+          }
+        }
+      } catch (err) {
+        hilog.warn(0x0101, 'WpWiki', 'rle parse failed page=%{public}d', page);
+        break;
+      }
+      hilog.info(0x0101, 'WpWiki', 'rle page=%{public}d batch=%{public}d total=%{public}d next=%{public}s',
+        page, batch, out.length, next.length > 0 ? 'y' : 'n');
+      if (next.length === 0) {
+        break;
+      }
+      cont = next;
+    }
+    return out;
+  }
+
+  /** 第一次用阅读列表要先 setup，否则 create 会报 notsetup（已 setup 时返回里带 error，忽略即可） */
+  private static async setupLists(token: string): Promise<void> {
+    await WpAuth.apiPost('action=readinglists&format=json&formatversion=2' +
+      '&command=setup&token=' + encodeURIComponent(token));
+  }
+
+  /** 建一个远端列表，返回新 id（失败返回空串） */
+  private static async createList(token: string, name: string): Promise<string> {
+    const raw: string = await WpAuth.apiPost('action=readinglists&format=json&formatversion=2' +
+      '&command=create&listname=' + encodeURIComponent(name) +
+      '&description=' + encodeURIComponent('来自 WikiX') +
+      '&privacy=private&token=' + encodeURIComponent(token));
+    if (raw.length === 0) {
+      return '';
+    }
+    const m: RegExpMatchArray | null = raw.match(/"id"\s*:\s*(\d+)/);
+    if (m === null || m.length < 2) {
+      return '';
+    }
+    return m[1];
+  }
+
+  /** 往远端列表加一条：1 = 新增，2 = 原本就有，0 = 失败 */
+  private static async addEntry(token: string, listId: string, project: string, title: string): Promise<number> {
+    // 参数名必须是 list（写 listid 会被判为未识别参数，条目全落进默认列表）
+    const raw: string = await WpAuth.apiPost('action=readinglists&format=json&formatversion=2' +
+      '&command=createentry&list=' + listId +
+      '&project=' + encodeURIComponent(project) +
+      '&title=' + encodeURIComponent(title) +
+      '&token=' + encodeURIComponent(token));
+    if (raw.length === 0) {
+      return 0;
+    }
+    if (raw.indexOf('"error"') >= 0) {
+      // 已存在的条目服务端也会回 error，文案里带 already 的算成功
+      return raw.indexOf('already') >= 0 ? 2 : 0;
+    }
+    if (raw.indexOf('"result":"Success"') < 0) {
+      return 0;
+    }
+    return raw.indexOf('"duplicate":true') >= 0 ? 2 : 1;
+  }
+
+  /** 把本地阅读列表推到账号：setup → 复用/新建同名列表 → 逐条 createentry。返回上传条目数，-1 表示失败 */
+  static async pushLists(): Promise<number> {
+    if (!WpAuth.signedIn()) {
+      return -1;
+    }
+    const token: string = await WpAuth.csrf();
+    if (token.length === 0) {
+      return -1;
+    }
+    await WpWiki.setupLists(token);
+    const remote: WpRemoteList[] = await WpWiki.remoteLists();
+    let pushed: number = 0;
+    const lists = WpStore.getLists();
+    for (const list of lists) {
+      // 空列表不往远端建，避免账号里堆一堆没内容的同名空列表
+      if (list.entries.length === 0) {
+        continue;
+      }
+      let listId: string = '';
+      for (const one of remote) {
+        if (one.name === list.name) {
+          listId = one.id;
+          break;
+        }
+      }
+      if (listId.length === 0) {
+        listId = await WpWiki.createList(token, list.name);
+      }
+      if (listId.length === 0) {
+        continue;
+      }
+      for (const item of list.entries) {
+        const state: number = await WpWiki.addEntry(token, listId,
+          'https://' + item.lang + '.wikipedia.org', item.title);
+        if (state === 1) {
+          pushed = pushed + 1;
+        }
+      }
+    }
+    return pushed;
+  }
+
+  /** 从账号拉回列表：把远端条目并进同名本地列表（去重），返回新增条目数，-1 表示失败 */
+  static async pullLists(): Promise<number> {
+    if (!WpAuth.signedIn()) {
+      return -1;
+    }
+    WpStore.foldListAliases();
+    const remote: WpRemoteList[] = await WpWiki.remoteLists();
+    const entries: WpRemoteEntry[] = await WpWiki.remoteEntries();
+    hilog.info(0x0101, 'WpWiki', 'pull lists=%{public}d entries=%{public}d',
+      remote.length, entries.length);
+    if (entries.length === 0) {
+      return 0;
+    }
+    let added: number = 0;
+    for (const one of remote) {
+      const rows: WpRemoteEntry[] = [];
+      for (const e of entries) {
+        if (e.listId === one.id) {
+          rows.push(e);
+        }
+      }
+      if (rows.length === 0) {
+        continue;
+      }
+      const syncRows: WpSyncRow[] = [];
+      for (const e of rows) {
+        syncRows.push(new WpSyncRow(e.title, e.lang()));
+      }
+      added = added + WpStore.mergeIntoSyncList(one.name, syncRows);
+    }
+    return added;
+  }
+
+  /** 收藏单条后立刻推到账号同名列表（失败静默，等用户下次整表同步） */
+  static async pushEntry(listName: string, lang: string, title: string): Promise<void> {
+    if (!WpAuth.signedIn() || title.length === 0) {
+      return;
+    }
+    const token: string = await WpAuth.csrf();
+    if (token.length === 0) {
+      return;
+    }
+    await WpWiki.setupLists(token);
+    const remote: WpRemoteList[] = await WpWiki.remoteLists();
+    let listId: string = '';
+    for (const one of remote) {
+      if (one.name === listName) {
+        listId = one.id;
+        break;
+      }
+    }
+    if (listId.length === 0) {
+      listId = await WpWiki.createList(token, listName);
+    }
+    if (listId.length === 0) {
+      return;
+    }
+    await WpWiki.addEntry(token, listId, 'https://' + lang + '.wikipedia.org', title);
+  }
+
+  /**
+   * 账号上的同名列表改名（command=update，需 list=远端 id）。
+   * 远端没有同名列表、未登录或服务端报错都返回 false，调用方按「仅本地生效」提示。
+   */
+  static async renameRemoteList(oldName: string, newName: string): Promise<boolean> {
+    if (!WpAuth.signedIn() || oldName.length === 0 || newName.length === 0) {
+      return false;
+    }
+    const token: string = await WpAuth.csrf();
+    if (token.length === 0) {
+      return false;
+    }
+    const remote: WpRemoteList[] = await WpWiki.remoteLists();
+    let listId: string = '';
+    for (const one of remote) {
+      if (one.name === oldName) {
+        listId = one.id;
+        break;
+      }
+    }
+    if (listId.length === 0) {
+      return false;
+    }
+    const raw: string = await WpAuth.apiPost('action=readinglists&format=json&formatversion=2' +
+      '&command=update&list=' + listId +
+      '&listname=' + encodeURIComponent(newName) +
+      '&description=' + encodeURIComponent('来自 WikiX') +
+      '&privacy=private&token=' + encodeURIComponent(token));
+    if (raw.length === 0) {
+      return false;
+    }
+    return raw.indexOf('"error"') < 0;
+  }
+
+  /** 删除账号上的同名列表（command=delete；列表内条目由服务端一并删掉） */
+  static async deleteRemoteList(name: string): Promise<boolean> {
+    if (!WpAuth.signedIn() || name.length === 0) {
+      return false;
+    }
+    const token: string = await WpAuth.csrf();
+    if (token.length === 0) {
+      return false;
+    }
+    const remote: WpRemoteList[] = await WpWiki.remoteLists();
+    let listId: string = '';
+    for (const one of remote) {
+      if (one.name === name) {
+        listId = one.id;
+        break;
+      }
+    }
+    if (listId.length === 0) {
+      return false;
+    }
+    const raw: string = await WpAuth.apiPost('action=readinglists&format=json&formatversion=2' +
+      '&command=delete&list=' + listId +
+      '&token=' + encodeURIComponent(token));
+    if (raw.length === 0) {
+      return false;
+    }
+    return raw.indexOf('"error"') < 0;
+  }
+
+  /** 取消收藏后把那条从账号同名列表删掉（失败静默） */
+  static async removeEntry(listName: string, lang: string, title: string): Promise<void> {
+    if (!WpAuth.signedIn()) {
+      return;
+    }
+    const token: string = await WpAuth.csrf();
+    if (token.length === 0) {
+      return;
+    }
+    const remote: WpRemoteList[] = await WpWiki.remoteLists();
+    let listId: string = '';
+    for (const one of remote) {
+      if (one.name === listName) {
+        listId = one.id;
+        break;
+      }
+    }
+    if (listId.length === 0) {
+      return;
+    }
+    const entries: WpRemoteEntry[] = await WpWiki.remoteEntries();
+    let entryId: string = '';
+    for (const e of entries) {
+      if (e.listId === listId && e.title === title && e.lang() === lang) {
+        entryId = e.id;
+        break;
+      }
+    }
+    if (entryId.length === 0) {
+      return;
+    }
+    await WpAuth.apiPost('action=readinglists&format=json&formatversion=2' +
+      '&command=deleteentry&entryid=' + entryId +
+      '&token=' + encodeURIComponent(token));
+  }
+}

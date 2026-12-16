@@ -1,12 +1,21 @@
 import { WpStore } from '../model/WpStore';
+import { WpAuth } from '../common/WpAuth';
+import { WpWiki } from '../model/WpWiki';
 import { promptAction } from '@kit.ArkUI';
 import { WpApi } from '../model/WpApi';
-import { WpArticleParam, WpSavedEntry, WpSavedList } from '../model/WpModels';
+import { WpArticleParam, WpSavedEntry, WpSavedList, WpParsePayload } from '../model/WpModels';
 import { WpNav, WpListParam } from '../common/WpNav';
 import { WpEmptyView } from '../components/WpCommon';
 import { WpBackButton, WpIcon } from '../common/WpIcon';
 import { uiMaterial } from '@kit.ArkUI';
 import { wpImmersiveMaterial } from '../common/WpGlass';
+
+/** 批量离线时写到本地的快照结构，与条目页 saveOffline 写的一致 */
+interface WpBatchSnap {
+  display: string;
+  desc: string;
+  body: string;
+}
 
 @CustomDialog
 struct WpRenameDialog {
@@ -25,12 +34,12 @@ struct WpRenameDialog {
       Text('重命名列表')
         .fontSize(18)
         .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.wp_text'))
+        .fontColor($r('sys.color.font_primary'))
       TextInput({ placeholder: '列表名称', text: this.inputName })
         .height(44)
         .fontSize(15)
         .borderRadius(12)
-        .backgroundColor($r('app.color.wp_chip_bg'))
+        .backgroundColor($r('sys.color.comp_background_tertiary'))
         .onChange((value: string) => {
           this.inputName = value;
         })
@@ -39,8 +48,8 @@ struct WpRenameDialog {
           .layoutWeight(1)
           .height(42)
           .fontSize(15)
-          .backgroundColor($r('app.color.wp_chip_bg'))
-          .fontColor($r('app.color.wp_text_secondary'))
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .fontColor($r('sys.color.font_secondary'))
           .onClick(() => {
             this.controller.close();
           })
@@ -49,7 +58,7 @@ struct WpRenameDialog {
           .height(42)
           .fontSize(15)
           .backgroundColor($r('app.color.wp_brand'))
-          .fontColor(Color.White)
+          .fontColor($r('app.color.wp_on_brand'))
           .onClick(() => {
             const name: string = this.inputName.trim();
             if (name.length > 0) {
@@ -61,9 +70,7 @@ struct WpRenameDialog {
       .width('100%')
     }
     .width('100%')
-    .padding({ left: 22, right: 22, top: 22, bottom: 18 })
-    .backgroundColor($r('app.color.wp_surface'))
-    .borderRadius(20)
+    .padding({ left: 22, right: 22, top: 20, bottom: 16 })
   }
 }
 
@@ -77,6 +84,10 @@ export struct WpSavedListPage {
   @State entries: WpSavedEntry[] = [];
   @State listName: string = '阅读列表';
   @State showMenu: boolean = false;
+  /** 整列表离线下载：downloading 时标题右侧显示进度 */
+  @State downloading: boolean = false;
+  @State doneCount: number = 0;
+  @State totalCount: number = 0;
   private renameDialog: CustomDialogController | null = null;
 
   private openRename(): void {
@@ -84,22 +95,39 @@ export struct WpSavedListPage {
     if (param === null) {
       return;
     }
+    const oldName: string = this.listName;
     this.renameDialog = new CustomDialogController({
       builder: WpRenameDialog({
         initialName: this.listName,
         onConfirm: (name: string) => {
-          WpStore.renameList(param.listId, name).then(() => {
-            this.refresh();
-            this.getUIContext().getPromptAction().showToast({ message: '已重命名为「' + name + '」' });
-          });
+          this.doRename(param.listId, oldName, name);
         }
       }),
       autoCancel: true,
       alignment: DialogAlignment.Center,
-      customStyle: true,
+      customStyle: false,
       width: '84%'
     });
     this.renameDialog.open();
+  }
+
+  /**
+   * 改名：本地先改，登录状态下再改账号上的同名列表（ReadingLists 的 command=update）。
+   * 远端没成功就明说「仅本机」，不当成已同步。
+   */
+  private async doRename(listId: string, oldName: string, name: string): Promise<void> {
+    await WpStore.renameList(listId, name);
+    this.refresh();
+    if (oldName === name) {
+      return;
+    }
+    let remote: boolean = false;
+    if (WpAuth.signedIn()) {
+      remote = await WpWiki.renameRemoteList(oldName, name);
+    }
+    this.getUIContext().getPromptAction().showToast({
+      message: remote ? ('已改名为「' + name + '」，账号上也已同步') : ('已改名为「' + name + '」（仅本机）')
+    });
   }
 
   aboutToAppear(): void {
@@ -121,16 +149,90 @@ export struct WpSavedListPage {
     this.showMenu = true;
   }
 
+  /**
+   * 整列表离线（官方 iOS 的「Download」按钮）：逐条拉 parse 结果写成离线快照。
+   * 已经离线过的条目跳过，不重复下载。
+   */
+  private async downloadAll(): Promise<void> {
+    if (this.downloading) {
+      return;
+    }
+    this.showMenu = false;
+    this.downloading = true;
+    this.doneCount = 0;
+    this.totalCount = this.entries.length;
+    let ok: number = 0;
+    const queue: WpSavedEntry[] = this.entries.slice(0);
+    for (let i = 0; i < queue.length; i++) {
+      const entry: WpSavedEntry = queue[i];
+      if (entry.offlinePath.length === 0) {
+        const hit: boolean = await this.downloadOne(entry);
+        if (hit) {
+          ok++;
+        }
+      }
+      this.doneCount = i + 1;
+    }
+    this.downloading = false;
+    this.refresh();
+    this.getUIContext().getPromptAction().showToast({
+      message: ok > 0 ? ('已离线 ' + ok.toString() + ' 条') : '都已经离线过了'
+    });
+  }
+
+  private pendingOffline(): number {
+    let n: number = 0;
+    for (let i = 0; i < this.entries.length; i++) {
+      if (this.entries[i].offlinePath.length === 0) {
+        n++;
+      }
+    }
+    return n;
+  }
+
+  private async downloadOne(entry: WpSavedEntry): Promise<boolean> {
+    const payload: WpParsePayload | null = await WpApi.parse(entry.lang, entry.title);
+    if (payload === null) {
+      return false;
+    }
+    const body: string = payload.text ?? '';
+    if (body.length === 0) {
+      return false;
+    }
+    const snapText: string = JSON.stringify({
+      display: payload.displaytitle !== undefined ? payload.displaytitle : entry.title,
+      desc: entry.description,
+      body: body
+    } as WpBatchSnap);
+    const name: string = WpStore.safeFileName(entry.lang, entry.title);
+    const path: string = WpStore.writeHtml(WpStore.offlineDir(), name, snapText);
+    if (path.length === 0) {
+      return false;
+    }
+    WpStore.markOffline(entry.lang, entry.title, path);
+    return true;
+  }
+
   private confirmDelete(): void {
     const param: WpListParam | null = this.param;
     if (param === null) {
       return;
     }
     this.showMenu = false;
-    WpStore.deleteList(param.listId).then(() => {
-      this.getUIContext().getPromptAction().showToast({ message: '列表已删除' });
-      WpNav.back();
+    this.doDelete(param.listId, this.listName);
+  }
+
+  /** 删除：本地删完再删账号上的同名列表（command=delete），远端失败单独说明 */
+  private async doDelete(listId: string, name: string): Promise<void> {
+    await WpStore.deleteList(listId);
+    let remote: boolean = false;
+    if (WpAuth.signedIn()) {
+      remote = await WpWiki.deleteRemoteList(name);
+    }
+    this.getUIContext().getPromptAction().showToast({
+      message: remote ? '列表已删除，账号上也已删除' : '列表已在本机删除'
     });
+    WpNav.back();
   }
 
   @Builder
@@ -140,17 +242,10 @@ export struct WpSavedListPage {
         Text(this.listName)
           .fontSize(16)
           .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.wp_text'))
+          .fontColor($r('sys.color.font_primary'))
           .layoutWeight(1)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text('✕')
-          .fontSize(14)
-          .fontColor($r('app.color.wp_text_tertiary'))
-          .padding(8)
-          .onClick(() => {
-            this.showMenu = false;
-          })
       }
       .width('100%')
       .padding({ left: 20, right: 16, top: 12, bottom: 8 })
@@ -166,6 +261,17 @@ export struct WpSavedListPage {
           this.showMenu = false;
           this.openRename();
         })
+
+      Text('全部下载离线')
+        .fontSize(15)
+        .fontColor($r('app.color.wp_brand'))
+        .width('100%')
+        .height(50)
+        .padding({ left: 20 })
+        .textAlign(TextAlign.Start)
+        .onClick(() => {
+          this.downloadAll();
+        })
       if (this.param !== null && this.param.listId !== 'default') {
         Text('删除列表')
           .fontSize(15)
@@ -177,16 +283,21 @@ export struct WpSavedListPage {
           .onClick(() => {
             this.confirmDelete();
           })
+        Text('列表内条目会一并移出，条目本身不会被删除；登录时账号上的同名列表一起删除')
+          .fontSize(11)
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+          .padding({ left: 20, right: 20, top: 8, bottom: 12 })
+      } else {
+        Text('下载全部离线：逐条抓取正文存到本机，没网也能读')
+          .fontSize(11)
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+          .padding({ left: 20, right: 20, top: 8, bottom: 12 })
       }
-      Text('列表内条目会一并移出，条目本身不会被删除')
-        .fontSize(11)
-        .fontColor($r('app.color.wp_text_tertiary'))
-        .width('100%')
-        .padding({ left: 20, right: 20, top: 8, bottom: 12 })
     }
     .width('100%')
-    .backgroundColor($r('app.color.wp_surface'))
-    .borderRadius({ topLeft: 20, topRight: 20 })
+    .padding({ bottom: this.bottomInset + 8 })
   }
 
   @Builder
@@ -201,15 +312,20 @@ export struct WpSavedListPage {
         .fontSize(18)
         .fontWeight(FontWeight.Medium)
         .letterSpacing(-0.3)
-        .fontColor($r('app.color.wp_text'))
+        .fontColor($r('sys.color.font_primary'))
         .layoutWeight(1)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (this.downloading) {
+        Text('离线中 ' + this.doneCount.toString() + '/' + this.totalCount.toString())
+          .fontSize(12)
+          .fontColor($r('app.color.wp_brand'))
+      }
       Text(this.entries.length.toString() + ' 条')
         .fontSize(12)
-        .fontColor($r('app.color.wp_text_tertiary'))
+        .fontColor($r('sys.color.font_secondary'))
       Stack({ alignContent: Alignment.Center }) {
-        WpIcon({ iconName: 'dots', iconSize: 20, iconColor: $r('app.color.wp_text_secondary') })
+        WpIcon({ iconName: 'dots', iconSize: 20, iconColor: $r('sys.color.font_secondary') })
       }
       .width(36)
       .height(36)
@@ -234,42 +350,42 @@ export struct WpSavedListPage {
           .height(56)
           .borderRadius(10)
           .objectFit(ImageFit.Cover)
-          .backgroundColor($r('app.color.wp_skeleton'))
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
       } else {
         Text('W')
           .width(56)
           .height(56)
           .fontSize(20)
           .textAlign(TextAlign.Center)
-          .fontColor($r('app.color.wp_text_tertiary'))
-          .backgroundColor($r('app.color.wp_chip_bg'))
+          .fontColor($r('sys.color.font_tertiary'))
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
           .borderRadius(10)
       }
       Column({ space: 4 }) {
-        Text(entry.title)
+        Text(WpApi.display(entry.title))
           .fontSize(16)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.wp_text'))
+          .fontColor($r('sys.color.font_primary'))
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         if (entry.description.length > 0) {
           Text(entry.description)
             .fontSize(13)
-            .fontColor($r('app.color.wp_text_secondary'))
+            .fontColor($r('sys.color.font_secondary'))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         Row({ space: 6 }) {
           Text(WpStore.langName(entry.lang))
             .fontSize(11)
-            .fontColor($r('app.color.wp_text_tertiary'))
+            .fontColor($r('sys.color.font_secondary'))
           if (entry.offlinePath.length > 0) {
             Text('离线可用')
               .fontSize(11)
               .fontColor($r('app.color.wp_accent_green'))
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .borderRadius(6)
-              .backgroundColor($r('app.color.wp_chip_bg'))
+              .backgroundColor($r('sys.color.comp_background_tertiary'))
           }
         }
       }
@@ -299,6 +415,53 @@ export struct WpSavedListPage {
       })
   }
 
+  @Builder
+  offlineBar() {
+    Row({ space: 12 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        Column()
+          .width(34)
+          .height(34)
+          .borderRadius(17)
+          .backgroundColor($r('app.color.wp_brand_soft'))
+        WpIcon({ iconName: 'bookmark', iconSize: 16, iconColor: $r('app.color.wp_brand') })
+      }
+      .width(34)
+      .height(34)
+
+      Column({ space: 2 }) {
+        Text(this.downloading
+          ? ('正在离线 ' + this.doneCount.toString() + '/' + this.totalCount.toString())
+          : (this.pendingOffline() > 0 ? '下载全部离线' : '全部已离线'))
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('sys.color.font_primary'))
+        Text('把正文存到本机，没网也能读')
+          .fontSize(11)
+          .fontColor($r('sys.color.font_secondary'))
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      if (!this.downloading && this.pendingOffline() > 0) {
+        Text('开始')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.wp_brand'))
+          .padding({ left: 12, right: 4, top: 6, bottom: 6 })
+      }
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+    .margin({ top: 6, bottom: 10 })
+    .borderRadius(16)
+    .backgroundColor($r('sys.color.comp_background_list_card'))
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.downloadAll();
+    })
+  }
+
   build() {
     NavDestination() {
       Stack({ alignContent: Alignment.Bottom }) {
@@ -314,6 +477,13 @@ export struct WpSavedListPage {
               ListItem() {
                 Column().width('100%').height(60 + this.topInset)
               }
+              ListItem() {
+                Column() {
+                  this.offlineBar()
+                }
+                .width('100%')
+                .padding({ left: 16, right: 16 })
+              }
               ForEach(this.entries, (entry: WpSavedEntry) => {
                 ListItem() {
                   this.entryRow(entry)
@@ -325,38 +495,17 @@ export struct WpSavedListPage {
             .width('100%')
             .scrollBar(BarState.Off)
             .clip(true)
-            .divider({ strokeWidth: 1, color: $r('app.color.wp_divider'), startMargin: 68 })
+            .divider({ strokeWidth: 1, color: $r('sys.color.comp_divider'), startMargin: 68 })
             .contentEndOffset(this.bottomInset + 24)
           }
         }
         .width('100%')
         .height('100%')
         .padding({ left: 16, right: 16 })
-
-        if (this.showMenu) {
-          Column() {
-            Column() {
-              this.menuSheet()
-            }
-            .width('100%')
-            .padding({ bottom: this.bottomInset + 8 })
-            .onClick(() => {
-            })
-            .transition(TransitionEffect.move(TransitionEdge.BOTTOM)
-              .animation({ duration: 240, curve: Curve.EaseOut }))
-          }
-          .width('100%')
-          .height('100%')
-          .backgroundColor('#66000000')
-          .justifyContent(FlexAlign.End)
-          .onClick(() => {
-            this.showMenu = false;
-          })
-        }
       }
       .width('100%')
       .height('100%')
-      .backgroundColor($r('app.color.wp_bg'))
+      .backgroundColor($r('sys.color.background_primary'))
     }
     .title(this.topBar(), {
       barStyle: BarStyle.STACK,
@@ -364,8 +513,20 @@ export struct WpSavedListPage {
       systemMaterial: wpImmersiveMaterial(this.material)
     })
     .hideBackButton(true)
+    // 列表管理面板走系统半模态：形变、边缘流光与玻璃底板都由系统合成，不再手搭遮罩层
+    .bindSheet($$this.showMenu, this.menuSheet, {
+      height: SheetSize.FIT_CONTENT,
+      dragBar: true,
+      showClose: true
+    })
+    .onShown(() => {
+      AppStorage.setOrCreate('wpDetailOpen', true);
+    })
+    .onHidden(() => {
+      AppStorage.setOrCreate('wpDetailOpen', false);
+    })
     .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
-    .backgroundColor($r('app.color.wp_bg'))
+    .backgroundColor($r('sys.color.background_primary'))
   }
 }
 

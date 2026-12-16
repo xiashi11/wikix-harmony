@@ -20,6 +20,69 @@
         "4*4"
       ],
       "formConfigAbility": "ability://EntryAbility"
+    },
+    {
+      "name": "onthisday_card",
+      "displayName": "$string:form_otd_name",
+      "description": "$string:form_otd_desc",
+      "src": "./ets/form/pages/OnThisDayCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "colorMode": "auto",
+      "isDefault": false,
+      "updateEnabled": true,
+      "updateDuration": 2,
+      "defaultDimension": "2*4",
+      "supportDimensions": [
+        "2*4",
+        "4*4"
+      ],
+      "formConfigAbility": "ability://EntryAbility"
+    },
+    {
+      "name": "random_card",
+      "displayName": "$string:form_random_name",
+      "description": "$string:form_random_desc",
+      "src": "./ets/form/pages/RandomCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "colorMode": "auto",
+      "isDefault": false,
+      "updateEnabled": true,
+      "updateDuration": 2,
+      "defaultDimension": "2*4",
+      "supportDimensions": [
+        "2*4",
+        "4*4"
+      ],
+      "formConfigAbility": "ability://EntryAbility"
+    },
+    {
+      "name": "challenge_card",
+      "displayName": "$string:form_challenge_name",
+      "description": "$string:form_challenge_desc",
+      "src": "./ets/form/pages/ChallengeCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "colorMode": "auto",
+      "isDefault": false,
+      "updateEnabled": true,
+      "updateDuration": 2,
+      "defaultDimension": "2*4",
+      "supportDimensions": [
+        "2*4",
+        "4*4"
+      ],
+      "formConfigAbility": "ability://EntryAbility"
     }
   ]
 }

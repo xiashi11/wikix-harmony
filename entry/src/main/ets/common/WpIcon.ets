@@ -7,7 +7,7 @@
 export struct WpIcon {
   iconName: string = '';
   iconSize: number = 24;
-  @Prop iconColor: ResourceColor = $r('app.color.wp_text_secondary');
+  @Prop iconColor: ResourceColor = $r('sys.color.font_secondary');
 
   private symbol(): Resource {
     if (this.iconName === 'home') {
@@ -15,6 +15,9 @@ export struct WpIcon {
     }
     if (this.iconName === 'bookmark') {
       return $r('sys.symbol.bookmark');
+    }
+    if (this.iconName === 'bookmarkFill') {
+      return $r('sys.symbol.bookmark_fill');
     }
     if (this.iconName === 'bookmarkLine') {
       return $r('sys.symbol.bookmark');
@@ -42,6 +45,9 @@ export struct WpIcon {
     }
     if (this.iconName === 'chevronDown') {
       return $r('sys.symbol.chevron_down');
+    }
+    if (this.iconName === 'chevronUp') {
+      return $r('sys.symbol.chevron_up');
     }
     if (this.iconName === 'globe') {
       return $r('sys.symbol.character');
@@ -85,6 +91,12 @@ export struct WpIcon {
     if (this.iconName === 'person') {
       return $r('sys.symbol.person');
     }
+    if (this.iconName === 'refresh') {
+      return $r('sys.symbol.arrow_clockwise');
+    }
+    if (this.iconName === 'bell') {
+      return $r('sys.symbol.bell');
+    }
     return $r('sys.symbol.house');
   }
 
@@ -105,12 +117,12 @@ export struct WpBackButton {
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
-      WpIcon({ iconName: 'chevronLeft', iconSize: this.buttonSize * 0.4, iconColor: $r('app.color.wp_text') })
+      WpIcon({ iconName: 'chevronLeft', iconSize: this.buttonSize * 0.4, iconColor: $r('sys.color.font_primary') })
     }
     .width(this.buttonSize)
     .height(this.buttonSize)
     .borderRadius(this.buttonSize / 2)
-    .backgroundColor($r('app.color.wp_card'))
+    .backgroundColor($r('sys.color.comp_background_list_card'))
     .accessibilityText('返回')
     .accessibilityLevel('yes')
     .onClick(() => {

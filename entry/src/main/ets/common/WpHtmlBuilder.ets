@@ -36,7 +36,7 @@ export class WpHtmlBuilder {
   }
 
   static article(lang: string, displayTitle: string, description: string, body: string,
-    theme: string, fontPx: number, showImages: boolean): string {
+    theme: string, fontPx: number, showImages: boolean, dimImages: boolean = false): string {
     let bg: string = '#FFFFFF';
     let fg: string = '#202122';
     let link: string = '#3366CC';
@@ -84,7 +84,8 @@ export class WpHtmlBuilder {
   table.infobox .infobox-header, table.infobox .infobox-above, table.infobox .infobox-title {
     background: transparent !important; color: var(--fg) !important; font-weight: 600 !important;
   }
-  ${(theme === 'dark' || theme === 'black') ? 'img { filter: none !important; }' : ''}`;
+  ${dimImages && (theme === 'dark' || theme === 'black') ? 'img { filter: brightness(0.62) !important; }' :
+    ((theme === 'dark' || theme === 'black') ? 'img { filter: none !important; }' : '')}`;
 
     return `<!DOCTYPE html>
 <html lang="${lang}">

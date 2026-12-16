@@ -37,6 +37,10 @@
       "value": "#E6EAF0"
     },
     {
+      "name": "wp_on_brand",
+      "value": "#FFFFFF"
+    },
+    {
       "name": "wp_brand",
       "value": "#3366CC"
     },

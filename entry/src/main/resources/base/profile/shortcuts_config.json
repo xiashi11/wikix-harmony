@@ -1,0 +1,64 @@
+{
+  "shortcuts": [
+    {
+      "shortcutId": "wp_search",
+      "label": "$string:shortcut_search",
+      "icon": "$media:ic_wp_short_search",
+      "wants": [
+        {
+          "bundleName": "org.wikipedia.harmony",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "wpRoute": "search"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "wp_nearby",
+      "label": "$string:shortcut_nearby",
+      "icon": "$media:ic_wp_short_nearby",
+      "wants": [
+        {
+          "bundleName": "org.wikipedia.harmony",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "wpRoute": "nearby"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "wp_saved",
+      "label": "$string:shortcut_saved",
+      "icon": "$media:ic_wp_short_saved",
+      "wants": [
+        {
+          "bundleName": "org.wikipedia.harmony",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "wpRoute": "saved"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "wp_notify",
+      "label": "$string:shortcut_notify",
+      "icon": "$media:ic_wp_short_notify",
+      "wants": [
+        {
+          "bundleName": "org.wikipedia.harmony",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "wpRoute": "notifications"
+          }
+        }
+      ]
+    }
+  ]
+}

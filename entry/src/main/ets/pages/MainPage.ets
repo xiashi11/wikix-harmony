@@ -5,9 +5,11 @@ import { WpStore } from '../model/WpStore';
 import { WpMotion, WpHaptic } from '../common/WpMotion';
 import { WpFont } from '../common/WpFont';
 import { WpScroll } from '../common/WpScroll';
-import { WpGlassPlate, wpImmersiveSupported, wpImmersiveStyle, wpImmersiveMaterial, wpBarMask } from '../common/WpGlass';
+import { WpTopBus } from '../common/WpTopBus';
+import { wpImmersiveSupported, wpImmersiveStyle, wpImmersiveMaterial, wpSurfaceMaterial, wpSurfaceLevel, wpBarMask } from '../common/WpGlass';
 import { uiMaterial } from '@kit.ArkUI';
 import { WpIcon } from '../common/WpIcon';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { WpExploreTab } from '../view/WpExploreTab';
 import { WpSearchTab } from '../view/WpSearchTab';
 import { WpSavedTab } from '../view/WpSavedTab';
@@ -20,19 +22,55 @@ import { WpAboutPage } from '../view/WpAboutPage';
 import { WpImagePage } from '../view/WpImagePage';
 import { WpSavedListPage } from '../view/WpSavedListPage';
 import { WpNearbyPage } from '../view/WpNearbyPage';
+import { WpTabsPage } from '../view/WpTabsPage';
+import { WpInsightsPage } from '../view/WpInsightsPage';
+import { WpInterestsPage } from '../view/WpInterestsPage';
+import { WpMaterialPage } from '../view/WpMaterialPage';
+import { WpLoginPage } from '../view/WpLoginPage';
+import { WpTalkPage } from '../view/WpTalkPage';
+import { WpEditPage } from '../view/WpEditPage';
+import { WpWatchlistPage } from '../view/WpWatchlistPage';
+import { WpNotificationsPage } from '../view/WpNotificationsPage';
+import { WpSuggestedPage } from '../view/WpSuggestedPage';
+import { WpRevisionsPage } from '../view/WpRevisionsPage';
+import { WpDiffPage } from '../view/WpDiffPage';
+import { WpRecListPage } from '../view/WpRecListPage';
+import { WpRecOnboardingPage } from '../view/WpRecOnboardingPage';
 
 @Entry
 @Component
 struct MainPage {
+  /** 只用于页签指示器样式，不驱动 Tabs 的 index（index 一变就是硬切、没有过渡） */
   @State activeTab: number = 0;
+  /** 启动时的页签快照（仅用于 WpNav 绑定初始栈，不再作为 Tabs 的 index 参数，避免重建时被拉回首页签） */
+  bootTab: number = 0;
   @State pressedTab: number = -1;
+  /** 双击当前页签回顶：上一次点在同一页签的时间与序号 */
+  private lastTapTime: number = 0;
+  private lastTapIndex: number = -1;
+  /** 双击派发总线：普通对象，点对点调页面回调，不触发任何重绘 */
+  private topBus: WpTopBus = new WpTopBus();
+  /** 双击页面上方标题栏回顶：上一次点标题栏的时间 */
+  private lastHeadTap: number = 0;
   @StorageProp('wpTopInset') topInset: number = 0;
   @StorageProp('wpBottomInset') bottomInset: number = 0;
   @StorageLink('wpDeepLink') @Watch('onDeepLink') deepLink: string = '';
+  /** 图标长按快捷方式 / 通知跳转用的路由（C4）：search / nearby / saved / notifications */
+  @StorageLink('wpRoute') @Watch('onRoute') route: string = '';
+  /** 其他页面请求切到某个底部页签（如已保存页引导卡点「开始」去探索页），切完即复位 */
+  @StorageLink('wpJumpTab') @Watch('onJumpTab') jumpTab: number = -1;
   @StorageProp('wpOnboarded') onboarded: boolean = true;
   @StorageProp('wpTabHide') tabHide: boolean = false;
-  @StorageProp('wpDetailOpen') detailOpen: boolean = false;
+  /** 内容滚动后标题栏要实心：沉浸材质在模拟器上不采样栏下内容，会跟正文叠字 */
+  @StorageProp('wpHeadSolid') headSolid: boolean = false;
+  /**
+   * 详情页是否压在上面。关掉详情时必须把底栏唤回：底栏可能早先被上滑收起，
+   * 回到一级页却仍藏着，就再也点不到别的页签了。
+   */
+  @StorageProp('wpDetailOpen') @Watch('onDetailOpenChanged') detailOpen: boolean = false;
   @StorageProp('wpDark') dark: boolean = false;
+  /** 纯黑（OLED）主题：页面底色压到 #000000，与深色语义色并存的卡片形成浮层感 */
+  @StorageProp('wpBlack') blackTheme: boolean = false;
   @State guidePage: number = 0;
   /** 启动动效：品牌块由小放大 + 淡入，随后整层淡出（系统启动图之后接的一段过渡） */
   @State launchOn: boolean = true;
@@ -44,8 +82,18 @@ struct MainPage {
   /** 页签标题栏的副标题要跟着数量走 */
   @StorageLink('wpSavedRev') savedRev: number = 0;
   @StorageLink('wpHistoryRev') historyRev: number = 0;
+  /** 打开中的标签数：浮标数字跟着它变 */
+  @StorageLink('wpTabsRev') tabsRev: number = 0;
   /** 探索页右上角的语言胶囊：必须订阅状态，否则切换语言后仍显示旧名字 */
   @StorageProp('wpLang') lang: string = 'zh';
+  @StorageProp('wpVariant') variant: string = 'zh-cn';
+  /** 分面材质：标题栏与底部页签各自可调，auto 跟随全局档位 */
+  @StorageProp('wpMatHeader') matHeader: string = 'auto';
+  @StorageProp('wpMatBar') matBar: string = 'auto';
+  /** 光感强度变化会让整条底栏与标题栏的材质参数重算，订阅一份强制重建 */
+  @StorageProp('wpGlassStrength') glassStrength: number = 70;
+  /** 智感握姿：交给系统判定握持手，底栏胶囊左右贴靠 */
+  @StorageProp('wpHandOn') handOn: boolean = true;
   private guideSwiper: SwiperController = new SwiperController();
   private navStack: NavPathStack = new NavPathStack();
   /** 每个一级页一条独立栈：标题栏才能是 NavDestination 的系统栏（带沉浸材质） */
@@ -55,30 +103,43 @@ struct MainPage {
   private stackHistory: NavPathStack = new NavPathStack();
   private stackMore: NavPathStack = new NavPathStack();
   private tabsController: TabsController = new TabsController();
-  private labels: string[] = ['探索', '保存', '搜索', '历史', '更多'];
+  private labels: string[] = ['探索', '保存', '搜索', '活动', '更多'];
+
+  /** 语言胶囊文案，直接用本组件的状态，保证简/繁切换后立刻重绘 */
+  private chipLabel(): string {
+    if (this.lang === 'zh') {
+      return this.variant === 'zh-tw' ? '中文 · 繁體' : '中文 · 简体';
+    }
+    return WpStore.langName(this.lang);
+  }
+
+  /** 详情页关闭后把底栏放回来（底栏可能因为上滑被收起过） */
+  onDetailOpenChanged(): void {
+    if (!this.detailOpen) {
+      AppStorage.setOrCreate('wpTabHide', false);
+    }
+  }
 
   aboutToAppear(): void {
+    hilog.info(0x0000, 'WpTabs', 'MainPage aboutToAppear tab=%{public}d', this.activeTab);
+    this.bootTab = this.activeTab;
     WpNav.bind(this.stackOf(this.activeTab));
     AppStorage.setOrCreate('wpTabHide', false);
     AppStorage.setOrCreate('wpDetailOpen', false);
-    this.watchDepth(this.stackExplore);
-    this.watchDepth(this.stackSaved);
-    this.watchDepth(this.stackSearch);
-    this.watchDepth(this.stackHistory);
-    this.watchDepth(this.stackMore);
     this.immersiveOn = wpImmersiveSupported();
+    // 最近浏览页的 ＋：关掉那一页，切到搜索页签
+    WpNav.goSearch = () => {
+      const stack: NavPathStack = this.stackOf(this.activeTab);
+      if (stack.size() > 0) {
+        stack.pop(true);
+      }
+      this.tabsController.changeIndex(2);
+    };
     this.consumeDeepLink(this.deepLink);
+    this.onRoute();
   }
 
-  /** 有二级页压在栈上时把页签栏收起，避免盖在详情页底部 */
-  private watchDepth(stack: NavPathStack): void {
-    stack.setInterception({
-      didShow: (from: NavDestinationContext | NavBar, to: NavDestinationContext | NavBar,
-        operation: NavigationOperation, isAnimated: boolean) => {
-        AppStorage.setOrCreate('wpDetailOpen', stack.size() > 0);
-      }
-    });
-  }
+  /** 二级页的显隐由各 NavDestination 自己的 onShown/onHidden 上报（pop 不走拦截回调，见 watchDepth 的历史问题） */
 
   /** 按页签取栈：WpNav 的静态入口始终指向当前页签的栈 */
   private stackOf(index: number): NavPathStack {
@@ -116,6 +177,61 @@ struct MainPage {
     WpNav.openArticle(new WpArticleParam(title, lang, '', ''));
   }
 
+  private onJumpTab(): void {
+    const idx: number = this.jumpTab;
+    if (idx < 0) {
+      return;
+    }
+    this.jumpTab = -1;
+    try {
+      this.tabsController.changeIndex(idx);
+    } catch (e) {
+    }
+  }
+
+  private onRoute(): void {
+    const raw: string = this.route;
+    if (raw.length === 0) {
+      return;
+    }
+    this.route = '';
+    let tab: number = 0;
+    if (raw === 'search') {
+      tab = 2;
+    } else if (raw === 'saved') {
+      tab = 1;
+    } else if (raw === 'nearby' || raw === 'notifications' || raw === 'suggested') {
+      tab = 4;
+    }
+    // Tabs 与 NavPathStack 要等首帧挂好才认 changeIndex / push
+    setTimeout(() => {
+      this.activeTab = tab;
+      this.tabsController.changeIndex(tab);
+      WpNav.bind(this.stackOf(tab));
+      setTimeout(() => {
+        if (raw === 'nearby') {
+          WpNav.openNearby();
+        } else if (raw === 'notifications') {
+          WpNav.openNotifications();
+        } else if (raw === 'suggested') {
+          WpNav.openSuggested();
+        }
+      }, 260);
+    }, 360);
+  }
+
+  /** 标题栏双击：五个页签共用一套判定，单击不动作（标题栏上有语言胶囊/标签数等子按钮，子命中不会冒泡到这里） */
+  private headDoubleTapped(): void {
+    const now: number = Date.now();
+    if (this.lastHeadTap > 0 && now - this.lastHeadTap < 400) {
+      this.lastHeadTap = 0;
+      WpHaptic.tap();
+      this.topBus.fireBar(this.activeTab);
+      return;
+    }
+    this.lastHeadTap = now;
+  }
+
   /** 页签单项：图标 + 标签，配色与按压反馈沿用项目令牌（底板材质由系统悬浮页签提供） */
   @Builder
   tabItem(index: number, label: string, icon: string) {
@@ -133,7 +249,7 @@ struct MainPage {
         WpIcon({
           iconName: icon,
           iconSize: 23,
-          iconColor: this.activeTab === index ? $r('app.color.wp_brand') : $r('app.color.wp_text_secondary')
+          iconColor: this.activeTab === index ? $r('app.color.wp_brand') : $r('sys.color.font_secondary')
         })
       }
       .height(28)
@@ -141,18 +257,41 @@ struct MainPage {
       Text(label)
         .fontSize(WpFont.s(10.5))
         .fontWeight(this.activeTab === index ? FontWeight.Medium : FontWeight.Normal)
-        .fontColor(this.activeTab === index ? $r('app.color.wp_brand') : $r('app.color.wp_text_tertiary'))
+        .fontColor(this.activeTab === index ? $r('app.color.wp_brand') : $r('sys.color.font_tertiary'))
     }
-    .width('100%')
+    .layoutWeight(1)
     .height('100%')
     .justifyContent(FlexAlign.Center)
     .onClick(() => {
-      if (this.activeTab !== index) {
-        WpHaptic.tap();
+      if (this.activeTab === index) {
+        // 已经在这个页签上：只有双击才回顶，单击什么都不做，避免误触打断阅读
+        const now: number = Date.now();
+        if (this.lastTapIndex === index && now - this.lastTapTime < 400) {
+          WpHaptic.tap();
+          // 双击页签：回顶，并触发该页签的附加动作（探索刷新 / 搜索弹键盘）
+          this.topBus.fireTab(index);
+          this.lastTapTime = 0;
+          this.lastTapIndex = -1;
+          if (index === 2) {
+            // 搜索页此时已经在前台，等一帧让焦点系统就绪再把光标放进输入框
+            setTimeout(() => {
+              this.topBus.fireLate(2);
+            }, 150);
+          }
+        } else {
+          this.lastTapTime = now;
+          this.lastTapIndex = index;
+        }
+        return;
       }
+      this.lastTapTime = 0;
+      this.lastTapIndex = -1;
+      WpHaptic.tap();
       this.getUIContext().animateTo({ duration: WpMotion.base, curve: WpMotion.spring }, () => {
         this.activeTab = index;
       });
+      // 系统做法：页签切换交给 TabsController，由 Tabs 自己播过渡（时长取 animationDuration）。
+      // 注意不能靠改 Tabs 的 index 切页——index 一变就是硬切，这正是「更多」直接蹦出来的原因。
       this.tabsController.changeIndex(index);
       WpNav.bind(this.stackOf(index));
     })
@@ -186,12 +325,12 @@ struct MainPage {
       Text(title)
         .fontSize(26)
         .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.wp_text'))
+        .fontColor($r('sys.color.font_primary'))
         .textAlign(TextAlign.Center)
       Text(body)
         .fontSize(14)
         .lineHeight(23)
-        .fontColor($r('app.color.wp_text_secondary'))
+        .fontColor($r('sys.color.font_secondary'))
         .textAlign(TextAlign.Center)
         .padding({ left: 24, right: 24 })
     }
@@ -208,11 +347,11 @@ struct MainPage {
         Text('WikiX')
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.wp_text_tertiary'))
+          .fontColor($r('sys.color.font_secondary'))
         Blank()
         Text('跳过')
           .fontSize(13)
-          .fontColor($r('app.color.wp_text_tertiary'))
+          .fontColor($r('sys.color.font_secondary'))
           .padding(8)
           .onClick(() => {
             this.finishGuide();
@@ -243,7 +382,7 @@ struct MainPage {
             .width(this.guidePage === index ? 18 : 6)
             .height(6)
             .borderRadius(3)
-            .backgroundColor(this.guidePage === index ? $r('app.color.wp_brand') : $r('app.color.wp_chip_bg'))
+            .backgroundColor(this.guidePage === index ? $r('app.color.wp_brand') : $r('sys.color.comp_background_tertiary'))
             .animation({ duration: WpMotion.base, curve: WpMotion.soft })
         }, (index: number) => 'dot_' + index.toString())
       }
@@ -255,7 +394,7 @@ struct MainPage {
         .fontSize(16)
         .fontWeight(FontWeight.Medium)
         .backgroundColor($r('app.color.wp_brand'))
-        .fontColor(Color.White)
+        .fontColor($r('app.color.wp_on_brand'))
         .borderRadius(25)
         .margin({ bottom: this.bottomInset + 28 })
         .onClick(() => {
@@ -269,7 +408,7 @@ struct MainPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('app.color.wp_bg'))
+    .backgroundColor(this.pageBg())
   }
 
   private finishGuide(): void {
@@ -279,7 +418,40 @@ struct MainPage {
     WpStore.markOnboarded();
   }
 
+  /** 浮标上的浏览条数：读 wpHistoryRev 让数字随浏览即时变化 */
+  private tabCount(): number {
+    const rev: number = this.tabsRev;
+    return WpStore.tabCount() + rev * 0;
+  }
+
+  /** 一级页底色：纯黑主题压到真黑，其余走系统语义色 */
+  private pageBg(): ResourceColor {
+    if (this.blackTheme) {
+      return '#000000';
+    }
+    return $r('sys.color.background_primary');
+  }
+
+  /**
+   * 标题栏底色：常态实心。
+   * 之前按滚动状态在透明/实心间切换，但返回已滚动过的页面时不会补发滚动事件，
+   * 恢复成透明就又把第一组内容压在标题下面。一级页背景本身就是纯色，栏实心与
+   * 透明在视觉上只差一层采样，索性常驻 pageBg()，从根上断掉叠字。
+   */
+  private headBg(): ResourceColor {
+    return this.pageBg();
+  }
+
   /** 一级页系统标题栏：每个 Tab 各挂一条 Navigation，材质由系统沉浸光感合成（STACK 让内容从栏下穿过） */
+  /** 页签条只保留系统浮岛底板，内容由叠加的 Row 渲染：Tabs 的 tabBar 是构建时快照，点它会触发内部重建把索引弹回 0 */
+  @Builder
+  emptyTabBar() {
+    Column()
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(HitTestMode.None)
+  }
+
   @Builder
   tabHeaderExplore() {
     Row() {
@@ -287,54 +459,116 @@ struct MainPage {
         Text('维基百科')
           .fontSize(22)
           .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.wp_text'))
+          .fontColor($r('sys.color.font_primary'))
           .letterSpacing(-0.4)
         Text(WpFormat.todayLabel())
           .fontSize(11)
-          .fontColor($r('app.color.wp_text_tertiary'))
+          .fontColor($r('sys.color.font_secondary'))
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
 
-      Row({ space: 6 }) {
-        Text(WpStore.langName(this.lang))
-          .fontSize(13)
+      Row({ space: 8 }) {
+        // 标签页浮标：官方的方框数字是打开中的标签数，点开进标签面板
+        Text(this.tabCount().toString())
+          .fontSize(12)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.wp_brand'))
-        Text('▾')
-          .fontSize(10)
-          .fontColor($r('app.color.wp_brand'))
+          .fontColor($r('sys.color.font_primary'))
+          .textAlign(TextAlign.Center)
+          .width(26)
+          .height(24)
+          .borderRadius(7)
+          .border({ width: 1.5, color: $r('sys.color.font_primary') })
+          .onClick(() => {
+            WpNav.openTabs();
+          })
+
+        // 官方首页右上角铃铛：通知中心入口
+        Row() {
+          WpIcon({ iconName: 'bell', iconSize: 21, iconColor: $r('sys.color.font_primary') })
+        }
+        .width(38)
+        .height(38)
+        .justifyContent(FlexAlign.Center)
+        .accessibilityText('通知')
+        .accessibilityLevel('yes')
+        .onClick(() => {
+          WpNav.openNotifications();
+        })
       }
-      .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-      .borderRadius(16)
-      .backgroundColor($r('app.color.wp_chip_bg'))
-      .onClick(() => {
-        WpNav.openLanguage();
-      })
+      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
     .height(56 + this.topInset)
-    .padding({ top: this.topInset, left: 16, right: 16 })
+    .padding({ top: this.topInset, left: 16, right: 12 })
     .alignItems(VerticalAlign.Center)
+    .backgroundColor(this.headBg())
+    .onClick(() => {
+      this.headDoubleTapped();
+    })
+  }
+
+  /** 保存页头部的合计：跟随 wpSavedRev 重算，否则同步/收藏后数字不动 */
+  private savedSummary(): string {
+    const rev: number = this.savedRev;
+    const total: number = rev >= 0 ? WpStore.totalSaved() : 0;
+    const lists: number = rev >= 0 ? WpStore.getLists().length : 0;
+    return total.toString() + ' 个条目 · ' + lists.toString() + ' 个列表';
   }
 
   @Builder
   tabHeaderSaved() {
-    Column({ space: 1 }) {
-      Text('已保存')
-        .fontSize(22)
-        .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.wp_text'))
-        .letterSpacing(-0.3)
-      Text(WpStore.totalSaved().toString() + ' 个条目 · ' + WpStore.getLists().length.toString() + ' 个列表')
-        .fontSize(11)
-        .fontColor($r('app.color.wp_text_tertiary'))
+    Row() {
+      Column({ space: 1 }) {
+        Text('已保存')
+          .fontSize(22)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('sys.color.font_primary'))
+          .letterSpacing(-0.3)
+        Text(this.savedSummary())
+          .fontSize(11)
+          .fontColor($r('sys.color.font_secondary'))
+      }
+      .alignItems(HorizontalAlign.Start)
+      .justifyContent(FlexAlign.Center)
+      .layoutWeight(1)
+
+      Row({ space: 4 }) {
+        Row() {
+          WpIcon({ iconName: 'search', iconSize: 21, iconColor: $r('sys.color.font_primary') })
+        }
+        .width(38)
+        .height(38)
+        .justifyContent(FlexAlign.Center)
+        .accessibilityText('搜索已保存')
+        .accessibilityLevel('yes')
+        .onClick(() => {
+          const cur: boolean = AppStorage.get<boolean>('wpSavedSearchOpen') === true;
+          AppStorage.setOrCreate('wpSavedSearchOpen', !cur);
+        })
+
+        Row() {
+          WpIcon({ iconName: 'bell', iconSize: 21, iconColor: $r('sys.color.font_primary') })
+        }
+        .width(38)
+        .height(38)
+        .justifyContent(FlexAlign.Center)
+        .accessibilityText('通知')
+        .accessibilityLevel('yes')
+        .onClick(() => {
+          WpNav.openNotifications();
+        })
+      }
+      .alignItems(VerticalAlign.Center)
     }
-    .alignItems(HorizontalAlign.Start)
-    .justifyContent(FlexAlign.Center)
     .width('100%')
     .height(56 + this.topInset)
-    .padding({ top: this.topInset, left: 16, right: 16 })
+    .padding({ top: this.topInset, left: 16, right: 10 })
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor(this.headBg())
+    .onClick(() => {
+      this.headDoubleTapped();
+    })
   }
 
   @Builder
@@ -343,36 +577,75 @@ struct MainPage {
       Text('搜索')
         .fontSize(22)
         .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.wp_text'))
+        .fontColor($r('sys.color.font_primary'))
         .letterSpacing(-0.3)
       Text('全文检索 · 中文维基百科')
         .fontSize(11)
-        .fontColor($r('app.color.wp_text_tertiary'))
+        .fontColor($r('sys.color.font_secondary'))
     }
     .alignItems(HorizontalAlign.Start)
     .justifyContent(FlexAlign.Center)
     .width('100%')
     .height(56 + this.topInset)
     .padding({ top: this.topInset, left: 16, right: 16 })
+    .backgroundColor(this.headBg())
+    .onClick(() => {
+      this.headDoubleTapped();
+    })
   }
 
   @Builder
   tabHeaderHistory() {
-    Column({ space: 1 }) {
-      Text('历史')
-        .fontSize(22)
-        .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.wp_text'))
-        .letterSpacing(-0.3)
-      Text(WpStore.getHistory().length.toString() + ' 条浏览记录')
-        .fontSize(11)
-        .fontColor($r('app.color.wp_text_tertiary'))
+    Row() {
+      Column({ space: 1 }) {
+        Text('活动')
+          .fontSize(22)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('sys.color.font_primary'))
+          .letterSpacing(-0.3)
+        Text(WpStore.getHistory().length.toString() + ' 条浏览记录 · ' + WpStore.totalSaved().toString() + ' 个收藏')
+          .fontSize(11)
+          .fontColor($r('sys.color.font_secondary'))
+      }
+      .alignItems(HorizontalAlign.Start)
+      .justifyContent(FlexAlign.Center)
+      .layoutWeight(1)
+
+      Row({ space: 4 }) {
+        Row() {
+          WpIcon({ iconName: 'bell', iconSize: 21, iconColor: $r('sys.color.font_primary') })
+        }
+        .width(38)
+        .height(38)
+        .justifyContent(FlexAlign.Center)
+        .accessibilityText('通知')
+        .accessibilityLevel('yes')
+        .onClick(() => {
+          WpNav.openNotifications();
+        })
+
+        Row() {
+          WpIcon({ iconName: 'dots', iconSize: 21, iconColor: $r('sys.color.font_primary') })
+        }
+        .width(38)
+        .height(38)
+        .justifyContent(FlexAlign.Center)
+        .accessibilityText('阅读洞察')
+        .accessibilityLevel('yes')
+        .onClick(() => {
+          WpNav.openInsights();
+        })
+      }
+      .alignItems(VerticalAlign.Center)
     }
-    .alignItems(HorizontalAlign.Start)
-    .justifyContent(FlexAlign.Center)
     .width('100%')
     .height(56 + this.topInset)
-    .padding({ top: this.topInset, left: 16, right: 16 })
+    .padding({ top: this.topInset, left: 16, right: 10 })
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor(this.headBg())
+    .onClick(() => {
+      this.headDoubleTapped();
+    })
   }
 
   @Builder
@@ -381,17 +654,21 @@ struct MainPage {
       Text('更多')
         .fontSize(22)
         .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.wp_text'))
+        .fontColor($r('sys.color.font_primary'))
         .letterSpacing(-0.3)
       Text('设置 · 阅读列表 · 关于')
         .fontSize(11)
-        .fontColor($r('app.color.wp_text_tertiary'))
+        .fontColor($r('sys.color.font_secondary'))
     }
     .alignItems(HorizontalAlign.Start)
     .justifyContent(FlexAlign.Center)
     .width('100%')
     .height(56 + this.topInset)
     .padding({ top: this.topInset, left: 16, right: 16 })
+    .backgroundColor(this.headBg())
+    .onClick(() => {
+      this.headDoubleTapped();
+    })
   }
 
   @Builder
@@ -409,6 +686,34 @@ struct MainPage {
       WpSavedListPage()
     } else if (name === 'nearby') {
       WpNearbyPage()
+    } else if (name === 'tabs') {
+      WpTabsPage()
+    } else if (name === 'material') {
+      WpMaterialPage()
+    } else if (name === 'login') {
+      WpLoginPage()
+    } else if (name === 'talk') {
+      WpTalkPage()
+    } else if (name === 'edit') {
+      WpEditPage()
+    } else if (name === 'watchlist') {
+      WpWatchlistPage()
+    } else if (name === 'insights') {
+      WpInsightsPage()
+    } else if (name === 'interests') {
+      WpInterestsPage()
+    } else if (name === 'notifications') {
+      WpNotificationsPage()
+    } else if (name === 'suggested') {
+      WpSuggestedPage()
+    } else if (name === 'revisions') {
+      WpRevisionsPage()
+    } else if (name === 'diff') {
+      WpDiffPage()
+    } else if (name === 'recList') {
+      WpRecListPage()
+    } else if (name === 'recOnboarding') {
+      WpRecOnboardingPage()
     }
   }
 
@@ -416,19 +721,28 @@ struct MainPage {
     Stack() {
       Navigation(this.navStack) {
       Stack({ alignContent: Alignment.Bottom }) {
-        Tabs({ barPosition: BarPosition.End, index: this.activeTab, controller: this.tabsController }) {
+        Tabs({ barPosition: BarPosition.End, controller: this.tabsController }) {
           TabContent() {
             Navigation(this.stackExplore) {
               NavDestination() {
-                WpExploreTab()
+                WpExploreTab({
+                  topBus: this.topBus,
+                  onOpenSearch: () => {
+                    this.tabsController.changeIndex(2);
+                  },
+                  onSubmitSearch: (q: string) => {
+                    AppStorage.setOrCreate('wpSearchSeed', q);
+                    this.tabsController.changeIndex(2);
+                  }
+                })
               }
               .title(this.tabHeaderExplore(), {
                 barStyle: BarStyle.STACK,
                 scrollEffectOptions: { scrollEffectType: ScrollEffectType.GRADUAL_BLUR },
-      systemMaterial: wpImmersiveMaterial(this.materialLevel)
+      systemMaterial: wpSurfaceMaterial(this.matHeader, this.materialLevel)
               })
               .hideBackButton(true)
-              .backgroundColor($r('app.color.wp_bg'))
+              .backgroundColor(this.pageBg())
             }
             .hideTitleBar(true)
             .hideToolBar(true)
@@ -437,20 +751,20 @@ struct MainPage {
             .width('100%')
             .height('100%')
           }
-          .tabBar(this.tabItem(0, '探索', 'home'))
+          .tabBar(this.emptyTabBar())
 
           TabContent() {
             Navigation(this.stackSaved) {
               NavDestination() {
-                WpSavedTab()
+                WpSavedTab({ topBus: this.topBus })
               }
               .title(this.tabHeaderSaved(), {
                 barStyle: BarStyle.STACK,
                 scrollEffectOptions: { scrollEffectType: ScrollEffectType.GRADUAL_BLUR },
-      systemMaterial: wpImmersiveMaterial(this.materialLevel)
+      systemMaterial: wpSurfaceMaterial(this.matHeader, this.materialLevel)
               })
               .hideBackButton(true)
-              .backgroundColor($r('app.color.wp_bg'))
+              .backgroundColor(this.pageBg())
             }
             .hideTitleBar(true)
             .hideToolBar(true)
@@ -459,20 +773,20 @@ struct MainPage {
             .width('100%')
             .height('100%')
           }
-          .tabBar(this.tabItem(1, '保存', 'bookmark'))
+          .tabBar(this.emptyTabBar())
 
           TabContent() {
             Navigation(this.stackSearch) {
               NavDestination() {
-                WpSearchTab()
+                WpSearchTab({ topBus: this.topBus })
               }
               .title(this.tabHeaderSearch(), {
                 barStyle: BarStyle.STACK,
                 scrollEffectOptions: { scrollEffectType: ScrollEffectType.GRADUAL_BLUR },
-      systemMaterial: wpImmersiveMaterial(this.materialLevel)
+      systemMaterial: wpSurfaceMaterial(this.matHeader, this.materialLevel)
               })
               .hideBackButton(true)
-              .backgroundColor($r('app.color.wp_bg'))
+              .backgroundColor(this.pageBg())
             }
             .hideTitleBar(true)
             .hideToolBar(true)
@@ -481,20 +795,20 @@ struct MainPage {
             .width('100%')
             .height('100%')
           }
-          .tabBar(this.tabItem(2, '搜索', 'search'))
+          .tabBar(this.emptyTabBar())
 
           TabContent() {
             Navigation(this.stackHistory) {
               NavDestination() {
-                WpHistoryTab()
+                WpHistoryTab({ topBus: this.topBus })
               }
               .title(this.tabHeaderHistory(), {
                 barStyle: BarStyle.STACK,
                 scrollEffectOptions: { scrollEffectType: ScrollEffectType.GRADUAL_BLUR },
-      systemMaterial: wpImmersiveMaterial(this.materialLevel)
+      systemMaterial: wpSurfaceMaterial(this.matHeader, this.materialLevel)
               })
               .hideBackButton(true)
-              .backgroundColor($r('app.color.wp_bg'))
+              .backgroundColor(this.pageBg())
             }
             .hideTitleBar(true)
             .hideToolBar(true)
@@ -503,20 +817,20 @@ struct MainPage {
             .width('100%')
             .height('100%')
           }
-          .tabBar(this.tabItem(3, '历史', 'clock'))
+          .tabBar(this.emptyTabBar())
 
           TabContent() {
             Navigation(this.stackMore) {
               NavDestination() {
-                WpMoreTab()
+                WpMoreTab({ topBus: this.topBus })
               }
               .title(this.tabHeaderMore(), {
                 barStyle: BarStyle.STACK,
                 scrollEffectOptions: { scrollEffectType: ScrollEffectType.GRADUAL_BLUR },
-      systemMaterial: wpImmersiveMaterial(this.materialLevel)
+      systemMaterial: wpSurfaceMaterial(this.matHeader, this.materialLevel)
               })
               .hideBackButton(true)
-              .backgroundColor($r('app.color.wp_bg'))
+              .backgroundColor(this.pageBg())
             }
             .hideTitleBar(true)
             .hideToolBar(true)
@@ -525,34 +839,54 @@ struct MainPage {
             .width('100%')
             .height('100%')
           }
-          .tabBar(this.tabItem(4, '更多', 'dots'))
+          .tabBar(this.emptyTabBar())
         }
         .barHeight((this.tabHide || this.detailOpen) ? 0 : 64, true)
         .barOverlap(true)
         .barBackgroundColor(Color.Transparent)
         .scrollable(false)
-        .animationDuration(WpMotion.quick)
+        .animationDuration(WpMotion.base)
         // 系统悬浮页签：胶囊底板由沉浸材质系统合成（折射 + 边缘高光 + 点光源），
         // mask 是底栏下方随内容滚动的渐隐遮罩，系统自带上沿渐变，不用再手绘沉降层。
         .barFloatingStyle((this.tabHide || this.detailOpen) ? undefined : {
           barSideMargin: 14,
           barBottomMargin: this.bottomInset + 10,
-          maskColor: wpBarMask(this.materialLevel, this.dark),
+          maskColor: wpBarMask(wpSurfaceLevel(this.matBar, this.materialLevel), this.dark),
           maskHeight: 56,
-          systemMaterial: wpImmersiveMaterial(this.materialLevel)
+          systemMaterial: wpSurfaceMaterial(this.matBar, this.materialLevel),
+          adaptToHandedness: this.handOn
         })
         .animation({ duration: WpMotion.base, curve: WpMotion.spring })
         .width('100%')
         .height('100%')
         .onChange((index: number) => {
-          this.activeTab = index;
+        hilog.info(0x0000, 'WpTabs', 'Tabs onChange index=%{public}d', index);
+              this.activeTab = index;
           WpNav.bind(this.stackOf(index));
           WpScroll.reset();
+          WpScroll.clearHead();
         })
+
+        // 五等分的可点页签叠在浮岛底板上：底板和宽度交给系统 Tabs，点击由这一层自己派发，
+        // 这样 Tabs 不会因为点了 tabBar 而重建内容、把当前页签弹回第 0 个。
+        Row() {
+          this.tabItem(0, '探索', 'home')
+          this.tabItem(1, '保存', 'bookmark')
+          this.tabItem(2, '搜索', 'search')
+          this.tabItem(3, '活动', 'clock')
+          this.tabItem(4, '更多', 'dots')
+        }
+        .width('100%')
+        .height(64)
+        .padding({ left: 14, right: 14 })
+        .margin({ bottom: this.bottomInset + 10 })
+        .visibility((this.tabHide || this.detailOpen) ? Visibility.None : Visibility.Visible)
+        // 用默认命中策略：这一层必须自己吃掉点击，不能用 Transparent，
+        // 否则事件会穿透到下层 Tabs 的页签条，Tabs 会把索引重置成第 0 个（双击活动跳探索就是这么来的）
       }
       .width('100%')
       .height('100%')
-      .backgroundColor($r('app.color.wp_bg'))
+      .backgroundColor(this.pageBg())
     }
     .mode(NavigationMode.Stack)
     .hideTitleBar(true)
@@ -560,8 +894,10 @@ struct MainPage {
     .navDestination(this.pageMap)
     .width('100%')
     .height('100%')
-    .backgroundColor($r('app.color.wp_bg'))
+    .backgroundColor(this.pageBg())
 
+      // 光效只在系统材质里：底栏胶囊的光随指动由 systemMaterial(lightEffect) 自己合成，
+      // 页面根不再挂全屏光晕/粒子层，也不挂 PanGesture——避免抢掉导航栏与列表的点击。
       if (!this.onboarded) {
         Column() {
           this.onboarding()
@@ -592,13 +928,13 @@ struct MainPage {
 
             Text('WikiX')
               .fontSize(14)
-              .fontColor($r('app.color.wp_text_tertiary'))
+              .fontColor($r('sys.color.font_tertiary'))
           }
           .opacity(this.launchT)
         }
         .width('100%')
         .height('100%')
-        .backgroundColor($r('app.color.wp_bg'))
+        .backgroundColor(this.pageBg())
         .onAppear(() => {
           this.getUIContext().animateTo({ duration: WpMotion.slow, curve: WpMotion.spring }, () => {
             this.launchT = 1;

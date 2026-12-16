@@ -21,7 +21,7 @@ export struct WpAboutPage {
       Text('关于')
         .fontSize(18)
         .fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.wp_text'))
+        .fontColor($r('sys.color.font_primary'))
         .letterSpacing(-0.3)
         .layoutWeight(1)
     }
@@ -37,11 +37,11 @@ export struct WpAboutPage {
       Text(title)
         .fontSize(15)
         .fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.wp_text'))
+        .fontColor($r('sys.color.font_primary'))
       Text(body)
         .fontSize(13)
         .lineHeight(21)
-        .fontColor($r('app.color.wp_text_secondary'))
+        .fontColor($r('sys.color.font_secondary'))
     }
     .alignItems(HorizontalAlign.Start)
     .width('100%')
@@ -72,28 +72,28 @@ export struct WpAboutPage {
               Text('WikiX')
                 .fontSize(20)
                 .fontWeight(FontWeight.Bold)
-                .fontColor($r('app.color.wp_text'))
-              Text('HarmonyOS 原生客户端 · 1.0.0')
+                .fontColor($r('sys.color.font_primary'))
+              Text('HarmonyOS 原生客户端 · 1.4.9')
                 .fontSize(12)
-                .fontColor($r('app.color.wp_text_tertiary'))
+                .fontColor($r('sys.color.font_secondary'))
             }
             .width('100%')
             .padding({ top: 20, bottom: 8 })
 
-            Divider().color($r('app.color.wp_divider'))
+            Divider().color($r('sys.color.comp_divider'))
 
             this.paragraph('关于本应用',
               '本应用基于 ArkTS 与 ArkUI 声明式开发框架构建，使用 Navigation、Tabs、List、Web 等系统原生组件与系统主题资源，深浅色随系统自适应。')
-            Divider().color($r('app.color.wp_divider'))
+            Divider().color($r('sys.color.comp_divider'))
             this.paragraph('版权声明',
               '维基百科的条目内容由全球志愿者共同撰写，采用 CC BY-SA 4.0 许可协议发布；文本可在署名相同方式共享的前提下自由使用。')
-            Divider().color($r('app.color.wp_divider'))
+            Divider().color($r('sys.color.comp_divider'))
             this.paragraph('数据来源',
               '条目正文、每日推荐、图片与搜索均由 wikipedia.org 官方 MediaWiki API 实时提供，本应用不缓存或修改条目内容。')
 
             Text('© 2026 Wikipedia HarmonyOS Port')
               .fontSize(11)
-              .fontColor($r('app.color.wp_text_tertiary'))
+              .fontColor($r('sys.color.font_secondary'))
               .width('100%')
               .textAlign(TextAlign.Center)
               .margin({ top: 20, bottom: this.bottomInset + 32 })
@@ -109,7 +109,7 @@ export struct WpAboutPage {
       .width('100%')
       .height('100%')
       .padding({ left: 16, right: 16 })
-      .backgroundColor($r('app.color.wp_bg'))
+      .backgroundColor($r('sys.color.background_primary'))
     }
     .title(this.header(), {
       barStyle: BarStyle.STACK,
@@ -117,7 +117,13 @@ export struct WpAboutPage {
       systemMaterial: wpImmersiveMaterial(this.material)
     })
     .hideBackButton(true)
+    .onShown(() => {
+      AppStorage.setOrCreate('wpDetailOpen', true);
+    })
+    .onHidden(() => {
+      AppStorage.setOrCreate('wpDetailOpen', false);
+    })
     .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
-    .backgroundColor($r('app.color.wp_bg'))
+    .backgroundColor($r('sys.color.background_primary'))
   }
 }
