@@ -10,8 +10,8 @@ import { LengthMetrics } from '@kit.ArkUI';
 
 /**
  * 官方 RecommendedReadingListOnboardingActivity 的流程：
- * 第一步选来源（兴趣领域 / 已保存 / 浏览历史），选了兴趣领域再挑领域；
- * 最后生成推荐阅读列表并回到保存页。
+ * 第一步选来源（兴趣领域 / 已保存 / 浏览历史，空数据来源不显示），选了兴趣领域再挑领域；
+ * 最后生成推荐阅读列表并直接用发现页替换当前引导页。
  */
 @Component
 export struct WpRecOnboardingPage {
@@ -22,10 +22,19 @@ export struct WpRecOnboardingPage {
   @State source: string = 'interests';
   @State picked: string[] = [];
   @State generating: boolean = false;
+  @State hasSaved: boolean = false;
+  @State hasHistory: boolean = false;
   private catalog: WpInterest[] = WpStore.interestCatalog();
 
   aboutToAppear(): void {
     this.source = WpStore.recSource();
+    this.hasSaved = WpRecList.hasSourceData(WpStore.lang, 'saved');
+    this.hasHistory = WpRecList.hasSourceData(WpStore.lang, 'history');
+    if (this.source === 'saved' && !this.hasSaved) {
+      this.source = 'interests';
+    } else if (this.source === 'history' && !this.hasHistory) {
+      this.source = 'interests';
+    }
     const cur: string[] = WpStore.interests();
     const next: string[] = [];
     for (let i = 0; i < cur.length; i++) {
@@ -55,18 +64,34 @@ export struct WpRecOnboardingPage {
     WpHaptic.tap();
   }
 
-  private skip(): void {
-    WpStore.markRecOnboardingShown();
-    AppStorage.setOrCreate('wpSavedRev', Date.now());
+  private close(): void {
+    // 未完成引导时直接返回，引导卡仍保留在收藏页
     WpNav.back();
   }
 
   private next(): void {
-    if (this.source === 'interests') {
-      this.step = 'interests';
+    if (this.step === 'source') {
+      if (this.source === 'interests') {
+        this.step = 'interests';
+        return;
+      }
+      this.finish();
+    } else {
+      if (this.picked.length > 0) {
+        this.finish();
+      }
+    }
+  }
+
+  private backStep(): void {
+    if (this.generating) {
       return;
     }
-    this.finish();
+    if (this.step === 'interests') {
+      this.step = 'source';
+    } else {
+      this.close();
+    }
   }
 
   private async finish(): Promise<void> {
@@ -74,97 +99,74 @@ export struct WpRecOnboardingPage {
       return;
     }
     this.generating = true;
+    await WpStore.setRecEnabled(true);
     await WpStore.setRecSource(this.source);
     if (this.source === 'interests') {
       await WpStore.setInterests(this.picked);
     }
     await WpStore.markRecOnboardingShown();
-    const n: number = await WpRecList.generate();
+    const n: number = await WpRecList.generate(true);
     this.generating = false;
     AppStorage.setOrCreate('wpSavedRev', Date.now());
     if (n > 0) {
       promptAction.showToast({ message: '已生成 ' + n.toString() + ' 篇推荐文章' });
-      WpNav.openRecList();
+    } else if (n === 0) {
+      promptAction.showToast({ message: '推荐来源内容不足，请在发现设置中调整' });
     } else {
-      promptAction.showToast({ message: '暂时没能生成推荐，稍后可在「发现」里重试' });
-      WpNav.back();
+      promptAction.showToast({ message: '暂时没能生成推荐，请在发现页重试' });
     }
+    WpNav.replaceRecOnboardingWithList();
   }
 
   @Builder
   header() {
     Row({ space: 14 }) {
-      WpBackButton({
-        onBack: () => {
-          if (this.step === 'interests') {
-            this.step = 'source';
-          } else {
-            this.skip();
+      if (this.step === 'interests') {
+        WpBackButton({
+          onBack: () => {
+            this.backStep();
           }
+        })
+      } else {
+        Stack({ alignContent: Alignment.Center }) {
+          WpIcon({ iconName: 'close', iconSize: 18, iconColor: $r('sys.color.font_primary') })
         }
-      })
-      Text(this.step === 'source' ? '探索专为您挑选的条目' : '选择兴趣领域')
-        .fontSize(18)
-        .fontWeight(FontWeight.Medium)
-        .fontColor($r('sys.color.font_primary'))
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width(40)
+        .height(40)
+        .borderRadius(20)
+        .backgroundColor($r('sys.color.comp_background_tertiary'))
+        .onClick(() => {
+          this.close();
+        })
+      }
+      Text('')
         .layoutWeight(1)
     }
     .width('100%')
     .height(56 + this.topInset)
-    .padding({ top: this.topInset, left: 12, right: 16 })
+    .padding({ top: this.topInset, left: 16, right: 16 })
     .alignItems(VerticalAlign.Center)
   }
 
   @Builder
-  sourceOption(src: string, title: string, sub: string, icon: string, disabled: boolean) {
-    Row({ space: 12 }) {
-      Stack({ alignContent: Alignment.Center }) {
-        Column()
-          .width(22)
-          .height(22)
-          .borderRadius(11)
-          .border({
-            width: 2,
-            color: this.source === src ? $r('app.color.wp_brand') : $r('sys.color.font_tertiary')
-          })
-        if (this.source === src) {
-          Column()
-            .width(11)
-            .height(11)
-            .borderRadius(6)
-            .backgroundColor($r('app.color.wp_brand'))
-        }
-      }
-      WpIcon({ iconName: icon, iconSize: 20, iconColor: $r('sys.color.font_primary') })
-      Column({ space: 2 }) {
-        Text(title)
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('sys.color.font_primary'))
-        Text(sub)
-          .fontSize(12)
-          .fontColor($r('sys.color.font_secondary'))
-          .lineHeight(18)
-      }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
+  sourceCard(src: string, icon: string, label: string) {
+    Row({ space: 14 }) {
+      WpIcon({ iconName: icon, iconSize: 22, iconColor: $r('sys.color.font_primary') })
+      Text(label)
+        .fontSize(15)
+        .fontWeight(this.source === src ? FontWeight.Bold : FontWeight.Normal)
+        .fontColor($r('sys.color.font_primary'))
+        .layoutWeight(1)
     }
     .width('100%')
-    .padding(16)
-    .borderRadius(16)
+    .padding({ left: 16, right: 16, top: 18, bottom: 18 })
+    .borderRadius(14)
+    .backgroundColor(this.source === src
+      ? $r('app.color.wp_brand_soft')
+      : $r('sys.color.comp_background_list_card'))
+    .border({ width: 1, color: $r('sys.color.comp_divider') })
     .alignItems(VerticalAlign.Center)
-    .backgroundColor($r('sys.color.comp_background_list_card'))
-    .border({
-      width: 1.5,
-      color: this.source === src ? $r('app.color.wp_brand') : $r('sys.color.comp_divider')
-    })
-    .opacity(disabled ? 0.45 : 1)
     .onClick(() => {
-      if (disabled) {
-        return;
-      }
       this.source = src;
       WpHaptic.tap();
     })
@@ -191,115 +193,150 @@ export struct WpRecOnboardingPage {
   }
 
   @Builder
-  sourceStep() {
-    Column({ space: 12 }) {
-      Text('新的!')
-        .fontSize(11)
-        .fontWeight(FontWeight.Medium)
-        .fontColor($r('sys.color.font_secondary'))
-        .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-        .borderRadius(8)
-        .backgroundColor($r('sys.color.comp_background_tertiary'))
-
-      Text('为您精心挑选的维基百科条目每周收藏。先选一个推荐依据：')
-        .fontSize(14)
-        .lineHeight(22)
-        .fontColor($r('sys.color.font_secondary'))
-        .width('100%')
-
-      this.sourceOption('interests', '兴趣领域', '按你勾选的领域找相关条目，可以接着挑具体领域', 'sun', false)
-      this.sourceOption('saved', '已保存的条目', '根据你阅读列表里已经保存的条目推荐', 'bookmark',
-        WpStore.totalSaved() === 0)
-      this.sourceOption('history', '浏览历史', '根据你最近读过的条目推荐', 'clock',
-        WpStore.getHistory().length === 0)
-
-      if (WpStore.totalSaved() === 0 || WpStore.getHistory().length === 0) {
-        Text('已保存条目和浏览历史目前为空，对应选项暂不可用。')
-          .fontSize(12)
-          .fontColor($r('sys.color.font_secondary'))
-          .width('100%')
+  footerArrow() {
+    Row() {
+      Column().layoutWeight(1)
+      Stack({ alignContent: Alignment.Center }) {
+        WpIcon({
+          iconName: 'chevronRight',
+          iconSize: 22,
+          iconColor: (this.step === 'source' || this.picked.length > 0)
+            ? $r('sys.color.font_primary')
+            : $r('sys.color.font_tertiary')
+        })
       }
+      .width(44)
+      .height(44)
+      .borderRadius(22)
+      .backgroundColor((this.step === 'source' || this.picked.length > 0)
+        ? $r('sys.color.comp_background_tertiary')
+        : Color.Transparent)
+      .opacity((this.step === 'source' || this.picked.length > 0) ? 1 : 0.4)
+      .onClick(() => {
+        if ((this.step === 'source' || this.picked.length > 0) && !this.generating) {
+          this.next();
+        }
+      })
     }
     .width('100%')
-    .alignItems(HorizontalAlign.Start)
+    .height(56 + this.bottomInset)
+    .padding({ left: 20, right: 16, bottom: this.bottomInset })
+    .border({ width: { top: 1 }, color: $r('sys.color.comp_divider') })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  sourceStep() {
+    Column() {
+      Scroll() {
+        Column({ space: 16 }) {
+          Column().height(64)
+          Text('你希望我们如何生成你的推荐阅读列表？')
+            .fontSize(22)
+            .fontFamily('serif')
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('sys.color.font_primary'))
+            .textAlign(TextAlign.Center)
+            .lineHeight(30)
+            .width('100%')
+            .padding({ left: 8, right: 8 })
+          Column().height(8)
+          this.sourceCard('interests', 'shuffle', '让我根据兴趣选择')
+          if (this.hasSaved) {
+            this.sourceCard('saved', 'bookmark', '根据我保存的条目为我选择')
+          }
+          if (this.hasHistory) {
+            this.sourceCard('history', 'clock', '根据我的阅读历史为我选择')
+          }
+          Column().height(40)
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16 })
+        .alignItems(HorizontalAlign.Center)
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .width('100%')
+    }
+    .width('100%')
+    .height('100%')
   }
 
   @Builder
   interestsStep() {
-    Column({ space: 14 }) {
-      Text('挑几个你感兴趣的领域，推荐列表会围绕它们找条目。')
-        .fontSize(14)
-        .lineHeight(22)
-        .fontColor($r('sys.color.font_secondary'))
+    Column() {
+      Scroll() {
+        Column({ space: 14 }) {
+          Column().height(8)
+          Text('你对什么感兴趣？')
+            .fontSize(22)
+            .fontFamily('serif')
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('sys.color.font_primary'))
+            .width('100%')
+          Text('挑几个领域，发现会围绕它们为你挑选条目。至少选择一项。')
+            .fontSize(14)
+            .lineHeight(22)
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+          Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+            ForEach(this.catalog, (item: WpInterest) => {
+              this.chip(item)
+            }, (item: WpInterest) => 'ob_int_' + item.id)
+          }
+          .width('100%')
+          Text(this.picked.length === 0 ? '请至少选择一个兴趣领域' : '已选 ' + this.picked.length.toString() + ' 个领域')
+            .fontSize(12)
+            .fontColor(this.picked.length === 0 ? $r('app.color.wp_brand') : $r('sys.color.font_secondary'))
+            .width('100%')
+          Column().height(40)
+        }
         .width('100%')
-      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-        ForEach(this.catalog, (item: WpInterest) => {
-          this.chip(item)
-        }, (item: WpInterest) => 'int_' + item.id)
+        .padding({ left: 20, right: 20 })
+        .alignItems(HorizontalAlign.Start)
       }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
       .width('100%')
-      Text(this.picked.length === 0 ? '可以一个都不选，会按当天最多阅读的条目来找。' :
-        '已选 ' + this.picked.length.toString() + ' 个领域')
-        .fontSize(12)
-        .fontColor($r('sys.color.font_secondary'))
-        .width('100%')
     }
     .width('100%')
-    .alignItems(HorizontalAlign.Start)
+    .height('100%')
   }
 
   build() {
     NavDestination() {
       Column() {
-        Scroll() {
-          Column() {
-            Column().width('100%').height(this.topInset + 56 + 12)
-            if (this.step === 'source') {
-              this.sourceStep()
-            } else {
-              this.interestsStep()
-            }
-            Column().height(this.bottomInset + 120)
+        Column() {
+          Column().width('100%').height(this.topInset + 56 + 8)
+          if (this.step === 'source') {
+            this.sourceStep()
+          } else {
+            this.interestsStep()
           }
-          .width('100%')
-          .padding({ left: 20, right: 20 })
-          .alignItems(HorizontalAlign.Start)
         }
         .layoutWeight(1)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
         .width('100%')
 
-        Row({ space: 10 }) {
-          if (this.step === 'source') {
-            Button('不用了，谢谢')
-              .height(46)
+        if (this.generating) {
+          Row({ space: 10 }) {
+            LoadingProgress()
+              .width(22)
+              .height(22)
+              .color($r('app.color.wp_brand'))
+            Text('正在生成你的发现列表…')
               .fontSize(14)
-              .padding({ left: 14, right: 14 })
-              .backgroundColor($r('sys.color.comp_background_tertiary'))
               .fontColor($r('sys.color.font_secondary'))
-              .onClick(() => {
-                this.skip();
-              })
           }
-          Button(this.step === 'source' ? '下一步' : (this.generating ? '正在生成…' : '生成我的发现列表'))
-            .layoutWeight(1)
-            .height(46)
-            .fontSize(15)
-            .fontWeight(FontWeight.Medium)
-            .backgroundColor($r('app.color.wp_brand'))
-            .fontColor($r('app.color.wp_on_brand'))
-            .enabled(!this.generating)
-            .onClick(() => {
-              if (this.step === 'source') {
-                this.next();
-              } else {
-                this.finish();
-              }
-            })
+          .width('100%')
+          .height(56 + this.bottomInset)
+          .padding({ bottom: this.bottomInset })
+          .justifyContent(FlexAlign.Center)
+          .border({ width: { top: 1 }, color: $r('sys.color.comp_divider') })
+        } else {
+          this.footerArrow()
         }
-        .width('100%')
-        .padding({ left: 20, right: 20, top: 10, bottom: this.bottomInset + 20 })
       }
       .width('100%')
       .height('100%')

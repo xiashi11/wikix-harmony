@@ -36,6 +36,9 @@ import { WpRevisionsPage } from '../view/WpRevisionsPage';
 import { WpDiffPage } from '../view/WpDiffPage';
 import { WpRecListPage } from '../view/WpRecListPage';
 import { WpRecOnboardingPage } from '../view/WpRecOnboardingPage';
+import { WpRecSettingsPage } from '../view/WpRecSettingsPage';
+import { WpRecSourcePage } from '../view/WpRecSourcePage';
+import { WpRecInterestsPage } from '../view/WpRecInterestsPage';
 
 @Entry
 @Component
@@ -742,6 +745,12 @@ struct MainPage {
       WpRecListPage()
     } else if (name === 'recOnboarding') {
       WpRecOnboardingPage()
+    } else if (name === 'recSettings') {
+      WpRecSettingsPage()
+    } else if (name === 'recSource') {
+      WpRecSourcePage()
+    } else if (name === 'recInterests') {
+      WpRecInterestsPage()
     }
   }
 

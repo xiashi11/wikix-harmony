@@ -2,7 +2,7 @@ import { preferences } from '@kit.ArkData';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { WpHistoryEntry, WpInterest, WpLanguage, WpPageSize, WpReadLogEntry, WpRecState, WpSavedEntry, WpSavedList, WpSyncRow, WpTabEntry } from './WpModels';
+import { WpHistoryEntry, WpInterest, WpLanguage, WpPageSize, WpReadLogEntry, WpRecOffset, WpRecState, WpSavedEntry, WpSavedList, WpSyncRow, WpTabEntry } from './WpModels';
 import { WpProxy } from '../common/WpProxy';
 import { WpNet } from '../common/WpNet';
 
@@ -30,7 +30,11 @@ export class WpStore {
   private static recSourceValue: string = 'interests';
   private static recCountValue: number = 5;
   private static recFrequencyValue: string = 'weekly';
-  private static recStateValue: WpRecState = { items: [], generatedAt: 0, isNew: false };
+  private static recStateValue: WpRecState = { items: [], generatedAt: 0, isNew: false, expired: [] };
+  private static recResetFlag: boolean = false;
+  private static recOffsetsValue: WpRecOffset[] = [];
+  private static recNotifyFlag: boolean = false;
+  private static recNotifyIdValue: number = -1;
   /** 「推荐给你」里被用户隐藏的模块类型（persistent） */
   private static forYouHidden: string[] = [];
   /** 已保存条目字节数缓存（按 lang|title），用于列表行「N篇条目, X MB」 */
@@ -131,6 +135,10 @@ export class WpStore {
       WpStore.recCountValue = await WpStore.readNumber('recCount', 5);
       WpStore.recFrequencyValue = await WpStore.readString('recFrequency', 'weekly');
       WpStore.recStateValue = WpStore.parseRecState(await WpStore.readString('recState', ''));
+      WpStore.recResetFlag = await WpStore.readBoolean('recReset', false);
+      WpStore.recOffsetsValue = WpStore.parseRecOffsets(await WpStore.readString('recOffsets', '[]'));
+      WpStore.recNotifyFlag = await WpStore.readBoolean('recNotify', false);
+      WpStore.recNotifyIdValue = await WpStore.readNumber('recNotifyId', -1);
       const hiddenRaw: string = await WpStore.readString('forYouHidden', '');
       WpStore.forYouHidden = hiddenRaw.length > 0 ? hiddenRaw.split('\u0001') : [];
       WpStore.pageSizes = WpStore.parsePageSizes(await WpStore.readString('pageSizes', '[]'));
@@ -569,15 +577,33 @@ export class WpStore {
   private static parseRecState(raw: string): WpRecState {
     try {
       if (raw.length === 0) {
-        return { items: [], generatedAt: 0, isNew: false };
+        return { items: [], generatedAt: 0, isNew: false, expired: [] };
       }
       const st: WpRecState = JSON.parse(raw) as WpRecState;
       if (st.items === undefined) {
         st.items = [];
       }
+      if (st.expired === undefined) {
+        st.expired = [];
+      }
       return st;
     } catch (err) {
-      return { items: [], generatedAt: 0, isNew: false };
+      return { items: [], generatedAt: 0, isNew: false, expired: [] };
+    }
+  }
+
+  private static parseRecOffsets(raw: string): WpRecOffset[] {
+    try {
+      const list: WpRecOffset[] = JSON.parse(raw) as WpRecOffset[];
+      const out: WpRecOffset[] = [];
+      for (let i = 0; i < list.length; i++) {
+        if (list[i] !== null && list[i].title !== undefined && list[i].title.length > 0) {
+          out.push({ title: list[i].title, offset: Math.max(0, list[i].offset ?? 0) });
+        }
+      }
+      return out;
+    } catch (err) {
+      return [];
     }
   }
 
@@ -624,6 +650,9 @@ export class WpStore {
       WpStore.recOnboardingShownFlag = false;
       await WpStore.putBool('recOnboardingShown', false);
     }
+    if (!enabled && WpStore.recNotifyFlag) {
+      await WpStore.setRecNotify(false);
+    }
     await WpStore.putBool('recEnabled', enabled);
   }
 
@@ -641,7 +670,12 @@ export class WpStore {
   }
 
   static async setRecSource(source: string): Promise<void> {
+    const changed: boolean = source !== WpStore.recSourceValue;
     WpStore.recSourceValue = source;
+    if (changed) {
+      await WpStore.clearRecOffsets();
+      await WpStore.markRecReset();
+    }
     if (WpStore.prefs !== null) {
       await WpStore.prefs.put('recSource', source);
       await WpStore.prefs.flush();
@@ -655,9 +689,9 @@ export class WpStore {
   static async setRecCount(count: number): Promise<void> {
     const c: number = Math.max(1, Math.min(20, Math.round(count)));
     if (c !== WpStore.recCountValue) {
-      WpStore.recStateValue.generatedAt = 0;
+      WpStore.recCountValue = c;
+      await WpStore.markRecReset();
     }
-    WpStore.recCountValue = c;
     if (WpStore.prefs !== null) {
       await WpStore.prefs.put('recCount', c);
       await WpStore.prefs.flush();
@@ -680,8 +714,8 @@ export class WpStore {
     return WpStore.recStateValue;
   }
 
-  static async setRecState(items: WpSavedEntry[], isNew: boolean): Promise<void> {
-    WpStore.recStateValue = { items: items, generatedAt: Date.now(), isNew: isNew };
+  static async setRecState(items: WpSavedEntry[], isNew: boolean, expired: WpSavedEntry[] = []): Promise<void> {
+    WpStore.recStateValue = { items: items, generatedAt: Date.now(), isNew: isNew, expired: expired };
     await WpStore.persistRec();
   }
 
@@ -691,6 +725,64 @@ export class WpStore {
     }
     WpStore.recStateValue.isNew = false;
     await WpStore.persistRec();
+  }
+
+  /** 官方 Prefs.resetRecommendedReadingList：设置项变更后，退出设置时重算 */
+  static recResetPending(): boolean {
+    return WpStore.recResetFlag;
+  }
+
+  static async markRecReset(): Promise<void> {
+    WpStore.recResetFlag = true;
+    await WpStore.putBool('recReset', true);
+    AppStorage.setOrCreate('wpRecRev', Date.now());
+  }
+
+  static async clearRecReset(): Promise<void> {
+    WpStore.recResetFlag = false;
+    await WpStore.putBool('recReset', false);
+  }
+
+  static recOffsets(): WpRecOffset[] {
+    const out: WpRecOffset[] = [];
+    for (let i = 0; i < WpStore.recOffsetsValue.length; i++) {
+      const o: WpRecOffset = WpStore.recOffsetsValue[i];
+      out.push({ title: o.title, offset: o.offset });
+    }
+    return out;
+  }
+
+  static async setRecOffsets(list: WpRecOffset[]): Promise<void> {
+    WpStore.recOffsetsValue = list;
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put('recOffsets', JSON.stringify(list));
+      await WpStore.prefs.flush();
+    }
+  }
+
+  static async clearRecOffsets(): Promise<void> {
+    await WpStore.setRecOffsets([]);
+  }
+
+  static recNotify(): boolean {
+    return WpStore.recNotifyFlag;
+  }
+
+  static async setRecNotify(enabled: boolean): Promise<void> {
+    WpStore.recNotifyFlag = enabled;
+    await WpStore.putBool('recNotify', enabled);
+  }
+
+  static recNotifyId(): number {
+    return WpStore.recNotifyIdValue;
+  }
+
+  static async setRecNotifyId(id: number): Promise<void> {
+    WpStore.recNotifyIdValue = id;
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put('recNotifyId', id);
+      await WpStore.prefs.flush();
+    }
   }
 
   /** 按更新频率判断是否该重新生成（daily / weekly / monthly） */
@@ -963,14 +1055,31 @@ export class WpStore {
   }
 
   static async createList(name: string): Promise<void> {
+    await WpStore.createListWithEntries(name, []);
+  }
+
+  /** 新建阅读列表并直接写入条目（Discover 的「保存到阅读列表」预览对话框用） */
+  static async createListWithEntries(name: string, entries: WpSavedEntry[]): Promise<WpSavedList> {
     const list: WpSavedList = {
       id: 'list_' + Date.now().toString() + '_' + Math.floor(Math.random() * 100000).toString(),
       name: name,
       createdAt: Date.now(),
       entries: []
     };
+    for (let i = 0; i < entries.length; i++) {
+      const e: WpSavedEntry = entries[i];
+      list.entries.push({
+        lang: e.lang,
+        title: e.title,
+        description: e.description,
+        thumb: e.thumb,
+        savedAt: Date.now(),
+        offlinePath: ''
+      });
+    }
     WpStore.savedLists.push(list);
     await WpStore.persistLists();
+    return list;
   }
 
   static async deleteList(listId: string): Promise<void> {

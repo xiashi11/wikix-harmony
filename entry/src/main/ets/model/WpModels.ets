@@ -125,6 +125,8 @@ export interface WpQueryPage {
   description?: string;
   thumbnail?: WpThumb;
   extract?: string;
+  /** generator=search 返回的排序序号 */
+  index?: number;
   /** geosearch 生成器附带：与请求坐标的距离（米） */
   dist?: number;
   /** prop=info 的字节数（建议编辑判据用） */
@@ -281,11 +283,18 @@ export interface WpSavedList {
   entries: WpSavedEntry[];
 }
 
-/** 推荐阅读列表（Discover）的持久化状态：条目与生成时间、是否有新内容 */
+/** 推荐阅读列表（Discover）的持久化状态：条目与生成时间、是否有新内容、过期池 */
 export interface WpRecState {
   items: WpSavedEntry[];
   generatedAt: number;
   isNew: boolean;
+  expired?: WpSavedEntry[];
+}
+
+/** 官方 Discover 按来源条目持久化的搜索偏移量 */
+export interface WpRecOffset {
+  title: string;
+  offset: number;
 }
 
 /** 阅读列表字节数缓存项 */

@@ -2,6 +2,7 @@ import { WpScroll } from '../common/WpScroll';
 import { WpTopBus } from '../common/WpTopBus';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { WpStore } from '../model/WpStore';
+import { WpRecList } from '../model/WpRecList';
 import { WpNav } from '../common/WpNav';
 import { WpSectionHeader } from '../components/WpCommon';
 import { WpMotion } from '../common/WpMotion';
@@ -16,6 +17,7 @@ export struct WpMoreTab {
   @StorageProp('wpLang') lang: string = 'zh';
   @StorageProp('wpTheme') theme: string = 'system';
   @StorageLink('wpSavedRev') savedRev: number = 0;
+  @StorageLink('wpRecRev') recRev: number = 0;
   @StorageLink('wpHistoryRev') historyRev: number = 0;
   @StorageProp('wpAuthUser') authUser: string = '';
   @State pressedRow: string = '';
@@ -123,6 +125,14 @@ export struct WpMoreTab {
     })
   }
 
+  private accountInitial(): string {
+    const n: string = this.authUser.trim();
+    if (n.length === 0) {
+      return '';
+    }
+    return n.substring(0, 1).toUpperCase();
+  }
+
   build() {
     Scroll(this.mainScroller) {
       Column() {
@@ -133,30 +143,42 @@ export struct WpMoreTab {
                 .height(56)
                 .borderRadius(28)
                 .backgroundColor($r('app.color.wp_brand_soft'))
-              Image($r('app.media.wikix_mark'))
-                .width(36)
-                .height(36)
-                .objectFit(ImageFit.Contain)
-                .draggable(false)
+              if (this.authUser.length > 0) {
+                Text(this.accountInitial())
+                  .fontSize(24)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.wp_brand'))
+              } else {
+                WpIcon({ iconName: 'person', iconSize: 28, iconColor: $r('app.color.wp_brand') })
+              }
             }
             .width(56)
             .height(56)
             Column({ space: 3 }) {
-              Text('WikiX · HarmonyOS')
-                .fontSize(16)
+              Text(this.authUser.length > 0 ? this.authUser : '登录维基百科')
+                .fontSize(18)
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('sys.color.font_primary'))
-              Text('原生 ArkUI 客户端 · 版本 1.1')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.authUser.length > 0 ? '维基百科账号 · 点击管理' : '同步阅读列表 · 参与讨论与编辑')
                 .fontSize(12)
                 .fontColor($r('sys.color.font_secondary'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
+            WpIcon({ iconName: 'chevronRight', iconSize: 18, iconColor: $r('sys.color.font_secondary') })
           }
           .width('100%')
-          .padding(16)
+          .padding({ left: 16, right: 14, top: 16, bottom: 16 })
           .borderRadius(18)
+          .alignItems(VerticalAlign.Center)
           .backgroundColor($r('sys.color.comp_background_list_card'))
+          .onClick(() => {
+            WpNav.openLogin();
+          })
 
           WpSectionHeader({ title: '阅读', plain: true })
           Column() {
@@ -171,6 +193,11 @@ export struct WpMoreTab {
             this.menuRow('bookmarkLine', '阅读列表', WpStore.totalSaved().toString() + ' 个条目', () => {
               WpNav.openList('default');
             })
+            Divider().color($r('sys.color.comp_divider')).margin({ left: 52 })
+            this.menuRow('shuffle', '发现',
+              WpStore.recEnabled() ? ('推荐阅读列表 · ' + WpRecList.frequencyLabel(WpStore.recFrequency()) + '更新') : '已关闭', () => {
+                WpNav.openRecSettings();
+              })
             Divider().color($r('sys.color.comp_divider')).margin({ left: 52 })
             this.menuRow('text', '建议编辑', '挑条目补内容', () => {
               WpNav.openSuggested();
@@ -195,11 +222,6 @@ export struct WpMoreTab {
 
           WpSectionHeader({ title: '账号', plain: true })
           Column() {
-            this.menuRow('person', this.authUser.length > 0 ? '已登录' : '登录维基百科',
-              this.authUser, () => {
-                WpNav.openLogin();
-              })
-            Divider().color($r('sys.color.comp_divider')).margin({ left: 52 })
             this.menuRow('bookmarkLine', '监视列表', '跟进他人修改', () => {
               WpNav.openWatchlist();
             })

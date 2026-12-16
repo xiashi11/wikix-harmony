@@ -226,6 +226,35 @@ export class WpNav {
     }
   }
 
+  /** 引导流程完成后用发现页替换引导页，避免返回时又回到引导 */
+  static replaceRecOnboardingWithList(): void {
+    if (WpNav.stack !== null) {
+      WpNav.stack.pop(true);
+      WpNav.stack.pushPathByName('recList', null, true);
+    }
+  }
+
+  /** 发现设置（独立二级页，对应官方 RecommendedReadingListSettingsActivity） */
+  static openRecSettings(): void {
+    if (WpNav.stack !== null) {
+      WpNav.stack.pushPathByName('recSettings', null, true);
+    }
+  }
+
+  /** 设置里的「发现是如何生成的」来源选择页 */
+  static openRecSource(): void {
+    if (WpNav.stack !== null) {
+      WpNav.stack.pushPathByName('recSource', null, true);
+    }
+  }
+
+  /** 设置里的兴趣领域选择页 */
+  static openRecInterests(): void {
+    if (WpNav.stack !== null) {
+      WpNav.stack.pushPathByName('recInterests', null, true);
+    }
+  }
+
   static openTalk(lang: string, title: string): void {
     if (WpNav.stack === null) {
       return;

@@ -441,9 +441,9 @@ export class WpApi {
     }
     const url: string = WpApi.baseUrl(lang) + '/w/api.php?action=query&format=json&formatversion=2' +
       '&generator=search&gsrsearch=' + encodeURIComponent('morelike:' + title) +
-      '&gsrlimit=' + (limit + 1).toString() + '&gsrnamespace=0' +
+      '&gsrlimit=' + Math.max(1, Math.min(50, limit)).toString() + '&gsrnamespace=0' +
       (offset > 0 ? '&gsroffset=' + offset.toString() : '') +
-      '&prop=pageimages|description&piprop=thumbnail&pithumbsize=200&pilimit=' + (limit + 1).toString();
+      '&prop=pageimages|description&piprop=thumbnail&pithumbsize=200&pilimit=' + Math.max(1, Math.min(50, limit)).toString();
     const raw: string = await WpHttp.getText(url);
     if (raw.length === 0) {
       return [];
@@ -454,10 +454,12 @@ export class WpApi {
       if (pages === undefined) {
         return [];
       }
+      const sorted: WpQueryPage[] = pages.slice(0);
+      sorted.sort((a: WpQueryPage, b: WpQueryPage): number => (a.index ?? 0) - (b.index ?? 0));
       const out: WpQueryPage[] = [];
-      for (let i = 0; i < pages.length; i++) {
-        if (pages[i].title !== title) {
-          out.push(pages[i]);
+      for (let i = 0; i < sorted.length; i++) {
+        if (sorted[i].title !== title) {
+          out.push(sorted[i]);
         }
       }
       if (WpApi.relatedCache.size >= 24) {

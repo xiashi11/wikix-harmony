@@ -159,6 +159,7 @@ export struct WpSavedTab {
   @State pullRefreshing: boolean = false;
   @State sortMode: string = 'default';
   @State recEnabled: boolean = true;
+  @State recHasItems: boolean = false;
   @State recNew: boolean = false;
   @State recThumbs: string[] = [];
   @State recFreqDesc: string = '';
@@ -282,7 +283,8 @@ export struct WpSavedTab {
     this.allEntries = flat;
     this.recEnabled = WpStore.recEnabled();
     const st: WpRecState = WpStore.getRecState();
-    this.recNew = this.recEnabled && st.isNew;
+    this.recHasItems = this.recEnabled && st.items.length > 0;
+    this.recNew = this.recHasItems && st.isNew;
     const thumbs: string[] = [];
     for (let i = 0; i < st.items.length && thumbs.length < 4; i++) {
       if (st.items[i].thumb.length > 0) {
@@ -382,7 +384,7 @@ export struct WpSavedTab {
     WpHaptic.tap();
     this.onboarded = true;
     WpStore.markRecOnboardingShown();
-    this.toastText = '已关闭，之后可在「发现」里再开启';
+    this.toastText = '以后可在「更多 → 阅读 → 发现」中开启';
     promptAction.showToast({ message: this.toastText });
   }
 
@@ -560,24 +562,24 @@ export struct WpSavedTab {
   @Builder
   guideCard() {
     Column({ space: 10 }) {
-      Text('新的!')
+      Text('新的！')
         .fontSize(11)
         .fontWeight(FontWeight.Medium)
         .fontColor($r('sys.color.font_secondary'))
         .padding({ left: 8, right: 8, top: 3, bottom: 3 })
         .borderRadius(8)
         .backgroundColor($r('sys.color.comp_background_tertiary'))
-      Text('探索专为您挑选的条目')
+      Text('发现为你挑选的条目')
         .fontSize(20)
         .fontFamily('serif')
         .fontWeight(FontWeight.Bold)
         .fontColor($r('sys.color.font_primary'))
-      Text('为您精心挑选的维基百科条目每周收藏。')
+      Text('你的每周维基百科阅读列表，为你精心挑选。')
         .fontSize(13)
         .fontColor($r('sys.color.font_secondary'))
         .lineHeight(19)
       Row({ space: 10 }) {
-        Text('开始')
+        Text('开始使用')
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.wp_brand'))
@@ -610,16 +612,63 @@ export struct WpSavedTab {
     .border({ width: 1, color: $r('sys.color.comp_divider') })
   }
 
-  /** 官方发现卡：左 1.1 文案、右 0.9 的 140dp 高 2 列推荐缩略图网格 */
+  /** Discover 卡右侧 2×2 缩略图网格：宽度跟随 0.9 栏，不会挤到文字 */
+  private recThumbAt(thumbs: string[], idx: number): string {
+    return idx < thumbs.length ? thumbs[idx] : '';
+  }
+
+  @Builder
+  recCell(thumb: string) {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor($r('sys.color.comp_background_tertiary'))
+      if (thumb.length > 0) {
+        Image(WpApi.imageUrl(thumb))
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Cover)
+          .draggable(false)
+      }
+    }
+    .layoutWeight(1)
+    .height('100%')
+  }
+
+  @Builder
+  recCollage(thumbs: string[]) {
+    Column({ space: 2 }) {
+      Row({ space: 2 }) {
+        this.recCell(this.recThumbAt(thumbs, 0))
+        this.recCell(this.recThumbAt(thumbs, 1))
+      }
+      .width('100%')
+      .layoutWeight(1)
+      Row({ space: 2 }) {
+        this.recCell(this.recThumbAt(thumbs, 2))
+        this.recCell(this.recThumbAt(thumbs, 3))
+      }
+      .width('100%')
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .height(140)
+    .borderRadius(14)
+    .clip(true)
+    .backgroundColor($r('sys.color.comp_background_tertiary'))
+  }
+
+  /** 官方发现卡：左 1.1 文案（发现 / 为 X 打造 / 频率说明），右 0.9 的 140 高 2×2 缩略图 */
   @Builder
   discoveryCard() {
-    Row({ space: 12 }) {
-      Column({ space: 6 }) {
+    Row({ space: 14 }) {
+      Column({ space: 5 }) {
         Row({ space: 5 }) {
           Text('发现')
-            .fontSize(12)
+            .fontSize(16)
             .fontWeight(FontWeight.Medium)
-            .fontColor($r('sys.color.font_secondary'))
+            .fontColor($r('sys.color.font_primary'))
           if (this.recNew) {
             Row()
               .width(6)
@@ -628,20 +677,33 @@ export struct WpSavedTab {
               .backgroundColor('#D93025')
           }
         }
-        Row({ space: 6 }) {
+        Row({ space: 5 }) {
           Text('W')
-            .fontSize(15)
+            .fontSize(16)
             .fontFamily('serif')
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.wp_brand'))
-          Text('为' + (this.authUser.length > 0 ? this.authUser : '你') + '私人定制')
-            .fontSize(15)
+          if (this.authUser.length > 0) {
+            Text() {
+              Span('为 ')
+              Span(this.authUser).fontWeight(FontWeight.Bold)
+              Span(' 打造')
+            }
+            .fontSize(14)
             .fontFamily('serif')
-            .fontWeight(FontWeight.Bold)
             .fontColor($r('sys.color.font_primary'))
-            .maxLines(1)
+            .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
+          } else {
+            Text('专为你打造')
+              .fontSize(14)
+              .fontFamily('serif')
+              .fontColor($r('sys.color.font_primary'))
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          }
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
@@ -656,27 +718,13 @@ export struct WpSavedTab {
       .layoutWeight(1.1)
 
       Column() {
-        if (this.recThumbs.length > 0) {
-          this.collage(this.recThumbs, 140)
-        } else {
-          Column({ space: 6 }) {
-            WpIcon({ iconName: 'list', iconSize: 24, iconColor: $r('sys.color.font_tertiary') })
-            Text('点这里生成')
-              .fontSize(11)
-              .fontColor($r('sys.color.font_tertiary'))
-          }
-          .width(140)
-          .height(140)
-          .borderRadius(16)
-          .justifyContent(FlexAlign.Center)
-          .backgroundColor($r('sys.color.comp_background_tertiary'))
-        }
+        this.recCollage(this.recThumbs)
       }
       .layoutWeight(0.9)
-      .alignItems(HorizontalAlign.End)
+      .height(140)
     }
     .width('100%')
-    .padding({ left: 16, right: 16, top: 16, bottom: 16 })
+    .padding(16)
     .borderRadius(16)
     .backgroundColor($r('sys.color.comp_background_list_card'))
     .shadow({ radius: 8, color: '#1A000000', offsetY: 2 })
@@ -858,7 +906,7 @@ export struct WpSavedTab {
               this.guideCard()
             }.margin({ top: 12, bottom: 12 })
           }
-          if (this.recEnabled) {
+          if (this.recHasItems) {
             this.discoveryCard()
           }
 

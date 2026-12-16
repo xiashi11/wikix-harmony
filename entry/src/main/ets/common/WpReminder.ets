@@ -2,9 +2,34 @@ import { reminderAgentManager, workScheduler } from '@kit.BackgroundTasksKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { WpStore } from '../model/WpStore';
 
 const REMINDER_ID: number = 4321;
 const WORK_ID: number = 4321;
+
+interface WpReminderItem {
+  reminderId?: number;
+}
+
+/** 只取消每日探索提醒自己的 reminder，不动 Discover 的更新提醒 */
+async function cancelOwnReminder(): Promise<void> {
+  try {
+    const list: reminderAgentManager.ReminderRequest[] = await reminderAgentManager.getValidReminders();
+    const keepId: number = WpStore.recNotifyId();
+    const items: WpReminderItem[] = list as WpReminderItem[];
+    for (let i = 0; i < items.length; i++) {
+      const id: number | undefined = items[i].reminderId;
+      if (id !== undefined && id !== keepId) {
+        const req: reminderAgentManager.ReminderRequest = list[i];
+        if (req.notificationId === REMINDER_ID) {
+          await reminderAgentManager.cancelReminder(id);
+        }
+      }
+    }
+  } catch (err) {
+    hilog.warn(0x0101, 'WpReminder', 'cancel own failed %{public}s', JSON.stringify(err));
+  }
+}
 
 /**
  * 每日探索提醒：每天 09:00 提醒一次。
@@ -22,7 +47,7 @@ export class WpReminder {
 
   private static async tryAgent(): Promise<boolean> {
     try {
-      await reminderAgentManager.cancelAllReminders();
+      await cancelOwnReminder();
       const now: Date = new Date();
       const request: reminderAgentManager.ReminderRequestCalendar = {
         reminderType: reminderAgentManager.ReminderType.REMINDER_TYPE_CALENDAR,
@@ -71,11 +96,7 @@ export class WpReminder {
   }
 
   static async disable(): Promise<void> {
-    try {
-      await reminderAgentManager.cancelAllReminders();
-    } catch (err) {
-      hilog.warn(0x0101, 'WpReminder', 'cancel agent failed %{public}s', JSON.stringify(err));
-    }
+    await cancelOwnReminder();
     try {
       await workScheduler.stopWork({
         workId: WORK_ID,

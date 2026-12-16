@@ -16,6 +16,7 @@ export struct WpInterestsPage {
   @StorageProp('wpBottomInset') bottomInset: number = 0;
   @StorageProp('wpMaterial') material: string = 'standard';
   @State picked: string[] = [];
+  private original: string[] = [];
   private catalog: WpInterest[] = WpStore.interestCatalog();
 
   aboutToAppear(): void {
@@ -24,7 +25,20 @@ export struct WpInterestsPage {
     for (let i = 0; i < cur.length; i++) {
       next.push(cur[i]);
     }
+    this.original = cur.slice(0);
     this.picked = next;
+  }
+
+  private changed(): boolean {
+    if (this.picked.length !== this.original.length) {
+      return true;
+    }
+    for (let i = 0; i < this.picked.length; i++) {
+      if (this.original.indexOf(this.picked[i]) < 0) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private toggle(id: string): void {
@@ -49,9 +63,13 @@ export struct WpInterestsPage {
   }
 
   private async done(): Promise<void> {
+    const wasChanged: boolean = this.changed();
     await WpStore.setInterests(this.picked);
     await WpStore.markInterestsAsked();
     AppStorage.setOrCreate('wpInterestsRev', Date.now());
+    if (wasChanged && WpStore.recSource() === 'interests') {
+      await WpStore.markRecReset();
+    }
     WpNav.back();
   }
 
