@@ -491,9 +491,6 @@ export struct WpSearchTab {
       .scrollBar(BarState.Off)
       .clip(true)
       .edgeEffect(EdgeEffect.Spring)
-      .onTouch((event: TouchEvent) => {
-          WpScroll.track(event);
-        })
       .onScroll((offset: number, state: ScrollState) => {
         let y: number = offset;
         try {
@@ -501,6 +498,7 @@ export struct WpSearchTab {
         } catch (e) {
         }
         WpScroll.headSolid(y > 6);
+        WpScroll.observe(y);
       })
       .divider({ strokeWidth: 1, color: $r('sys.color.comp_divider'), startMargin: 68 })
     }

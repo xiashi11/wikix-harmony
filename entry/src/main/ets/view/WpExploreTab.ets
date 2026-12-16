@@ -22,7 +22,8 @@ import {
   WpLocalized
 } from '../model/WpModels';
 import { WpFormat, WpImageParam, WpNav } from '../common/WpNav';
-import { WpHaptic } from '../common/WpMotion';
+import { WpHaptic, WpMotion } from '../common/WpMotion';
+import { display } from '@kit.ArkUI';
 import { WpFont } from '../common/WpFont';
 import { WpHz } from '../common/WpHz';
 import { WpSectionHeader, WpSkeletonBlock } from '../components/WpCommon';
@@ -121,6 +122,9 @@ export struct WpExploreTab {
   @State continueRows: WpHistoryEntry[] = [];
   /** 首页两栏：community（社群维护的内容）/ foryou（按阅读历史推荐） */
   @State homeMode: string = 'community';
+  /** 横向页面容器宽度与当前位移（0=社群，-pageW=推荐给你），拖动/切换都靠它做真实位移动画 */
+  @State pageW: number = 360;
+  @State pageShift: number = 0;
   /** 推荐用的阅读种子数量：显示在副标题上，让排序依据可见 */
   @State recSeedCount: number = 0;
   @State recLoading: boolean = false;
@@ -132,8 +136,14 @@ export struct WpExploreTab {
   private loadedLang: string = '';
   /** 横向滑动开始时的卡片页：从推荐给你右滑回社群只在第一张卡时生效 */
   private swipeStartPage: number = 0;
+  private swipeAllowed: boolean = false;
 
   aboutToAppear(): void {
+    try {
+      this.pageW = px2vp(display.getDefaultDisplaySync().width);
+    } catch (e) {
+      this.pageW = 360;
+    }
     // 双击页签：回顶并重新拉取首页；双击标题栏：只回顶
     this.topBus.onTab(0, () => {
       this.backToTop();
@@ -1441,31 +1451,65 @@ export struct WpExploreTab {
     .padding({ top: 16 })
   }
 
+  private homeOffset(mode: string): number {
+    return mode === 'foryou' ? -this.pageW : 0;
+  }
+
+  /** 切换首页两栏：用位移过渡，不再直接替换内容 */
   private setHomeMode(mode: string): void {
     if (this.homeMode === mode) {
       return;
     }
-    this.homeMode = mode;
-    WpScroll.headSolid(false);
     if (mode === 'foryou' && this.forYouModules.length === 0 && !this.recLoading) {
       this.loadForYou();
     }
+    this.homeMode = mode;
+    WpScroll.reset();
+    WpScroll.headSolid(mode === 'community' && this.scrollAcc > 6);
+    const target: number = this.homeOffset(mode);
+    this.getUIContext().animateTo({ duration: WpMotion.base, curve: WpMotion.emphasized }, () => {
+      this.pageShift = target;
+    });
   }
 
-  /** 社群 ↔ 推荐给你 横向切换：推荐给你右滑回社群只在模块第一张卡时放行 */
-  private onHomeSwipe(dx: number): void {
-    if (this.loading || this.failed) {
+  private homeDragStart(): void {
+    this.swipeStartPage = this.fyActivePage;
+    // 推荐给你里只有在第一张卡时才能右滑回社群；后面的卡右滑留给卡片 Swiper 翻回上一张
+    this.swipeAllowed = this.homeMode === 'community' || this.swipeStartPage === 0;
+  }
+
+  /** 跟手位移：社群只能往左拉出推荐给你，推荐给你第一张卡只能往右拉出社群 */
+  private homeDragUpdate(dx: number): void {
+    if (!this.swipeAllowed) {
       return;
     }
-    if (this.homeMode === 'community' && dx < -64) {
-      this.setHomeMode('foryou');
-      WpHaptic.tap();
-    } else if (this.homeMode === 'foryou' && dx > 64 && this.swipeStartPage === 0) {
-      this.setHomeMode('community');
-      WpHaptic.tap();
+    if (this.homeMode === 'community') {
+      this.pageShift = dx < 0 ? Math.max(-this.pageW, dx) : 0;
+    } else {
+      this.pageShift = dx > 0 ? Math.min(0, -this.pageW + Math.min(this.pageW, dx)) : -this.pageW;
     }
   }
 
+  private homeDragEnd(dx: number): void {
+    if (!this.swipeAllowed) {
+      return;
+    }
+    const threshold: number = Math.max(56, this.pageW * 0.22);
+    if (this.homeMode === 'community' && dx < -threshold) {
+      this.setHomeMode('foryou');
+      WpHaptic.tap();
+    } else if (this.homeMode === 'foryou' && dx > threshold && this.swipeStartPage === 0) {
+      this.setHomeMode('community');
+      WpHaptic.tap();
+    } else {
+      const target: number = this.homeOffset(this.homeMode);
+      this.getUIContext().animateTo({ duration: WpMotion.base, curve: WpMotion.emphasized }, () => {
+        this.pageShift = target;
+      });
+    }
+  }
+
+  
   @Builder
   modeChip(mode: string, label: string) {
     Column({ space: 6 }) {
@@ -1884,7 +1928,7 @@ export struct WpExploreTab {
           .backgroundColor($r('sys.color.comp_background_tertiary'))
           .fontColor($r('sys.color.font_primary'))
           .onClick(() => {
-            this.homeMode = 'community';
+            this.setHomeMode('community');
           })
       }
       .margin({ top: 4 })
@@ -2010,85 +2054,114 @@ export struct WpExploreTab {
           .width('100%')
           .layoutWeight(1)
           .justifyContent(FlexAlign.Center)
-        } else if (this.homeMode === 'foryou') {
-          // 官方 For You：整屏纵向分页的模块流，不用外层 Scroll
-          Column() {
-            Column()
+        } else {
+          Stack() {
+            // 社群页常驻在栈里，切换时滑出而不是销毁重建
+            Refresh({ refreshing: $$this.refreshing }) {
+              Scroll(this.mainScroller) {
+                Column() {
+                  // 让位：首屏内容从系统标题栏下方开始，滚动后由标题栏材质盖住
+                  Column()
+                    .width('100%')
+                    .height(this.topInset + 58)
+                  this.searchEntry()
+                  this.content()
+                }
+                .width('100%')
+                .padding({ left: 16, right: 16 })
+              }
+              .scrollBar(BarState.Off)
+              .edgeEffect(EdgeEffect.Spring)
+              .onScroll((xOffset: number, yOffset: number) => {
+                // onDidScroll 的 scrollOffset 在本机恒 0，这里用增量自己累计
+                this.scrollAcc = Math.max(0, this.scrollAcc + yOffset);
+                // 滚起来就把系统标题栏换成实心，否则正文会从栏下穿过叠字
+                WpScroll.headSolid(this.scrollAcc > 6);
+                WpScroll.onScroll(this.scrollAcc, yOffset);
+                const t: number = Math.min(1, this.scrollAcc / 84);
+                if (Math.abs(t - this.headT) > 0.008) {
+                  this.headT = t;
+                }
+              })
               .width('100%')
-              .height(this.topInset + 58)
+              .height('100%')
+            }
+            .width('100%')
+            .height('100%')
+            .translate({ x: this.pageShift })
+            .zIndex(this.homeMode === 'community' ? 1 : 0)
+            .hitTestBehavior(this.homeMode === 'community' ? HitTestMode.Default : HitTestMode.None)
+            .gesture(
+              PanGesture({ direction: PanDirection.Horizontal, distance: 12, fingers: 1 })
+                .onActionStart(() => {
+                  this.homeDragStart();
+                })
+                .onActionUpdate((event: GestureEvent) => {
+                  this.homeDragUpdate(event.offsetX);
+                })
+                .onActionEnd((event: GestureEvent) => {
+                  this.homeDragEnd(event.offsetX);
+                })
+                .onActionCancel(() => {
+                  this.homeDragEnd(0);
+                })
+            )
+            .onOffsetChange((value: number) => {
+              this.pullT = Math.min(1, value / 72);
+            })
+            .onRefreshing(() => {
+              this.load(false);
+            })
+
+            // 官方 For You：整屏纵向分页的模块流，不用外层 Scroll；放在社群页右侧
             Column() {
-              this.searchEntry()
-              this.modeSwitch()
+              Column()
+                .width('100%')
+                .height(this.topInset + 58)
               Column() {
-                this.forYouFlow()
+                this.searchEntry()
+                this.modeSwitch()
+                Column() {
+                  this.forYouFlow()
+                }
+                .width('100%')
+                .layoutWeight(1)
+                .padding({ bottom: this.bottomInset + 84 })
               }
               .width('100%')
               .layoutWeight(1)
-              .padding({ bottom: this.bottomInset + 84 })
-            }
-            .width('100%')
-            .layoutWeight(1)
-            .padding({ left: 16, right: 16 })
-          }
-          .width('100%')
-          .height('100%')
-          .layoutWeight(1)
-          .parallelGesture(
-            PanGesture({ direction: PanDirection.Horizontal, distance: 20 })
-              .onActionStart(() => {
-                this.swipeStartPage = this.fyActivePage;
-              })
-              .onActionEnd((event: GestureEvent) => {
-                this.onHomeSwipe(event.offsetX);
-              })
-          )
-        } else {
-          Refresh({ refreshing: $$this.refreshing }) {
-            Scroll(this.mainScroller) {
-              Column() {
-                // 让位：首屏内容从系统标题栏下方开始，滚动后由标题栏材质盖住
-                Column()
-                  .width('100%')
-                  .height(this.topInset + 58)
-                this.searchEntry()
-                this.content()
-              }
-              .width('100%')
               .padding({ left: 16, right: 16 })
             }
-            .scrollBar(BarState.Off)
-            .edgeEffect(EdgeEffect.Spring)
-            .onScroll((xOffset: number, yOffset: number) => {
-              // onDidScroll 的 scrollOffset 在本机恒 0，这里用增量自己累计
-              this.scrollAcc = Math.max(0, this.scrollAcc + yOffset);
-              // 滚起来就把系统标题栏换成实心，否则正文会从栏下穿过叠字
-              WpScroll.headSolid(this.scrollAcc > 6);
-              const t: number = Math.min(1, this.scrollAcc / 84);
-              if (Math.abs(t - this.headT) > 0.008) {
-                this.headT = t;
-              }
-            })
-            .onTouch((event: TouchEvent) => {
-              WpScroll.track(event);
-            })
             .width('100%')
             .height('100%')
+            .translate({ x: this.pageShift + this.pageW })
+            .zIndex(this.homeMode === 'foryou' ? 1 : 0)
+            .hitTestBehavior(this.homeMode === 'foryou' ? HitTestMode.Default : HitTestMode.None)
+            .parallelGesture(
+              PanGesture({ direction: PanDirection.Horizontal, distance: 12, fingers: 1 })
+                .onActionStart(() => {
+                  this.homeDragStart();
+                })
+                .onActionUpdate((event: GestureEvent) => {
+                  this.homeDragUpdate(event.offsetX);
+                })
+                .onActionEnd((event: GestureEvent) => {
+                  this.homeDragEnd(event.offsetX);
+                })
+                .onActionCancel(() => {
+                  this.homeDragEnd(0);
+                })
+            )
           }
+          .width('100%')
           .layoutWeight(1)
-          .gesture(
-            PanGesture({ direction: PanDirection.Horizontal, distance: 20 })
-              .onActionStart(() => {
-                this.swipeStartPage = this.fyActivePage;
-              })
-              .onActionEnd((event: GestureEvent) => {
-                this.onHomeSwipe(event.offsetX);
-              })
-          )
-          .onOffsetChange((value: number) => {
-            this.pullT = Math.min(1, value / 72);
-          })
-          .onRefreshing(() => {
-            this.load(false);
+          .clip(true)
+          .onAreaChange((_o: Area, n: Area) => {
+            const w: number = Number(n.width);
+            if (w > 0 && Math.abs(w - this.pageW) > 0.5) {
+              this.pageW = w;
+              this.pageShift = this.homeOffset(this.homeMode);
+            }
           })
         }
       }

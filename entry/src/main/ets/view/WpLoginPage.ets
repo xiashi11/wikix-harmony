@@ -27,9 +27,11 @@ export struct WpLoginPage {
   @State syncMsg: string = '';
   /** password = 主账号密码（clientlogin）；bot = 机器人密码 */
   @State mode: string = 'password';
-  /** 账号开了两步验证，需要补一次 6 位码 */
+  /** 账号需要额外验证（两步验证 / 邮箱验证码） */
   @State needOath: boolean = false;
   @State oath: string = '';
+  @State oathLabel: string = '验证码';
+  @State oathHint: string = '请输入收到的验证码';
   /** 上次同步时间（持久化，空串表示从没同步过） */
   @State lastSync: string = '';
 
@@ -99,7 +101,12 @@ export struct WpLoginPage {
     if (err === 'NEED_OATH') {
       this.needOath = true;
       this.oath = '';
-      this.msg = '这个账号开了两步验证，请输入验证器上的 6 位验证码';
+      const email: boolean = WpAuth.challengeIsEmail();
+      this.oathLabel = email ? '邮箱验证码' : '两步验证码';
+      this.oathHint = email ? '输入邮箱收到的验证码' : '输入验证器上的验证码';
+      const prompt: string = WpAuth.challengePrompt();
+      this.msg = prompt.length > 0 ? prompt
+        : (email ? '验证码已发送到你的邮箱，请查看邮件后输入' : '这个账号开了两步验证，请输入验证器上的 6 位验证码');
       return;
     }
     if (err.length > 0) {
@@ -408,12 +415,12 @@ export struct WpLoginPage {
               })
 
             if (this.needOath) {
-              this.fieldLabel('两步验证码')
-              TextInput({ placeholder: '验证器上的 6 位数字', text: this.oath })
+              this.fieldLabel(this.oathLabel)
+              TextInput({ placeholder: this.oathHint, text: this.oath })
                 .height(46)
                 .fontSize(15)
                 .borderRadius(12)
-                .type(InputType.Number)
+                .type(InputType.Normal)
                 .backgroundColor($r('sys.color.comp_background_tertiary'))
                 .onChange((v: string) => {
                   this.oath = v;

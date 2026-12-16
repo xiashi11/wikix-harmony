@@ -500,6 +500,7 @@ export struct WpSavedTab {
       this.viewTab = mode;
       this.kw = '';
       this.hits = [];
+      WpScroll.reset();
       WpHaptic.tap();
     })
   }
@@ -949,9 +950,6 @@ export struct WpSavedTab {
       .scrollBar(BarState.Off)
       .clip(true)
       .edgeEffect(EdgeEffect.Spring)
-      .onTouch((event: TouchEvent) => {
-        WpScroll.track(event);
-      })
       .onScroll((xOffset: number, yOffset: number) => {
         let y: number = yOffset;
         try {
@@ -959,6 +957,7 @@ export struct WpSavedTab {
         } catch (e) {
         }
         WpScroll.headSolid(y > 6);
+        WpScroll.observe(y);
       })
       .width('100%')
     }
@@ -1063,8 +1062,13 @@ export struct WpSavedTab {
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
           .padding({ left: 16, right: 16, bottom: this.bottomInset + 96 })
-          .onTouch((event: TouchEvent) => {
-            WpScroll.track(event);
+          .onScroll((offset: number, state: ScrollState) => {
+            let y: number = offset;
+            try {
+              y = this.hitScroll.currentOffset().yOffset;
+            } catch (e) {
+            }
+            WpScroll.observe(y);
           })
         }
       } else {

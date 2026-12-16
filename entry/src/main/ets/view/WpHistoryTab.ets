@@ -752,9 +752,6 @@ export struct WpHistoryTab {
         .scrollBar(BarState.Off)
         .clip(true)
         .edgeEffect(EdgeEffect.Spring)
-        .onTouch((event: TouchEvent) => {
-          WpScroll.track(event);
-        })
         .onScroll((offset: number, state: ScrollState) => {
           // 用绝对偏移判断，回顶后标题栏自动恢复透明
           let y: number = offset;
@@ -763,6 +760,7 @@ export struct WpHistoryTab {
           } catch (e) {
           }
           WpScroll.headSolid(y > 6);
+          WpScroll.observe(y);
         })
         .sticky(StickyStyle.None)
         .contentEndOffset(this.bottomInset + 96)

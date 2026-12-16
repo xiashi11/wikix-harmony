@@ -23,11 +23,23 @@ export class WpAuth {
   static account: string = '';
   private static cookies: Record<string, string> = {};
   private static csrfCache: string = '';
-  /** clientlogin 的登录令牌（两步验证续提交时要用） */
+  /** clientlogin 的登录令牌（验证码续提交时要用） */
   private static loginToken: string = '';
   private static pendingAccount: string = '';
+  /** 当前验证挑战要提交的字段名（OATHToken / 邮箱验证码字段等）与提示 */
+  private static pendingField: string = 'OATHToken';
+  private static pendingPrompt: string = '';
+  private static pendingEmail: boolean = false;
   /** 最近一次鉴权请求的网络/HTTP 失败原因，空串表示请求正常返回 */
   private static lastHttpError: string = '';
+
+  static challengePrompt(): string {
+    return WpAuth.pendingPrompt;
+  }
+
+  static challengeIsEmail(): boolean {
+    return WpAuth.pendingEmail;
+  }
 
   static signedIn(): boolean {
     return WpAuth.user.length > 0;
@@ -180,10 +192,36 @@ export class WpAuth {
 
   /** 去掉 MediaWiki 消息里的 HTML 标签与常见实体 */
   private static cleanMsg(raw: string): string {
-    return raw.replace(/<[^>]*>/g, '')
-      .replace(/&quot;/g, '"').replace(/&#0?39;/g, '\'').replace(/&nbsp;/g, ' ')
+    return raw.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+      .replace(/&#0?39;/g, '\'').replace(/&nbsp;/g, ' ')
+      .replace(/<[^>]*>/g, '')
       .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
       .replace(/\s+/g, ' ').trim();
+  }
+
+  /** 从 clientlogin 的 UI 响应里找需要用户输入的字段名（两步验证、邮箱验证码等） */
+  private static challengeField(raw: string): string {
+    const known: string[] = ['OATHToken', 'TOTPAuth', 'TOTPToken', 'EmailToken', 'EmailCode',
+      'EmailConfirmation', 'emailCode', 'emailtoken'];
+    for (let i = 0; i < known.length; i++) {
+      if (raw.indexOf('"' + known[i] + '"') >= 0) {
+        return known[i];
+      }
+    }
+    const re: RegExp = /"fields"\s*:\s*\{([\s\S]{0,800})/g;
+    let m: RegExpExecArray | null = re.exec(raw);
+    while (m !== null) {
+      const km: RegExpMatchArray | null = m[1].match(/"([A-Za-z0-9_]+)"\s*:\s*\{/);
+      if (km !== null && km.length > 1) {
+        return km[1];
+      }
+      m = re.exec(raw);
+    }
+    const m2: RegExpMatchArray | null = raw.match(/"requests"\s*:\s*\{\s*"([A-Za-z0-9_]+)"/);
+    if (m2 !== null && m2.length > 1) {
+      return m2[1];
+    }
+    return '';
   }
 
   private static failReason(raw: string, fallback: string): string {
@@ -288,6 +326,10 @@ export class WpAuth {
     WpAuth.cookies = {};
     WpAuth.csrfCache = '';
     WpAuth.pendingAccount = user;
+    WpAuth.loginToken = '';
+    WpAuth.pendingField = 'OATHToken';
+    WpAuth.pendingPrompt = '';
+    WpAuth.pendingEmail = false;
     const tokenRaw: string = await WpAuth.apiGet('action=query&meta=tokens&type=login&format=json&formatversion=2');
     const loginToken: string = WpAuth.field(tokenRaw, 'logintoken');
     if (loginToken.length === 0) {
@@ -313,7 +355,7 @@ export class WpAuth {
       return '登录会话已过期，请重新输入账号密码';
     }
     const form: string = 'action=clientlogin&format=json&formatversion=2' +
-      '&OATHToken=' + encodeURIComponent(otp) +
+      '&' + encodeURIComponent(WpAuth.pendingField) + '=' + encodeURIComponent(otp) +
       '&logintoken=' + encodeURIComponent(WpAuth.loginToken) +
       '&logincontinue=1';
     return await WpAuth.finishClientLogin(form);
@@ -340,11 +382,19 @@ export class WpAuth {
       return '';
     }
     if (status === 'UI') {
-      // 两步验证码（Wikimedia 用 OATHToken）；其他挑战直接把服务器给的问题显示出来
-      if (raw.indexOf('OATHToken') >= 0 || raw.indexOf('TOTPAuth') >= 0) {
-        return 'NEED_OATH';
+      // 两步验证 / 邮箱登录验证等交互挑战：把服务器问题原样展示，并动态使用它要求的字段名提交
+      const msg: string = WpAuth.cleanMsg(WpAuth.field(raw, 'message'));
+      const field: string = WpAuth.challengeField(raw);
+      if (field.length === 0 && msg.length === 0) {
+        return WpAuth.failReason(raw, '登录需要额外验证，请稍后重试');
       }
-      return WpAuth.failReason(raw, '登录需要额外验证，请稍后重试');
+      WpAuth.pendingField = field.length > 0 ? field : 'OATHToken';
+      WpAuth.pendingPrompt = msg;
+      const low: string = raw.toLowerCase();
+      WpAuth.pendingEmail = low.indexOf('email') >= 0 || raw.indexOf('邮件') >= 0 ||
+        raw.indexOf('邮箱') >= 0 || WpAuth.pendingField.toLowerCase().indexOf('email') >= 0 ||
+        WpAuth.pendingField.toLowerCase().indexOf('mail') >= 0;
+      return 'NEED_OATH';
     }
     if (status === 'REDIRECT') {
       return '该账号需要第三方跳转登录，请在浏览器中登录 ' + WpAuth.host;

@@ -1,20 +1,32 @@
 /**
- * 底栏滚动收起：按手指滑动方向判定，不依赖各滚动容器回调语义。
- * 手指向上滑（看后面的内容）超过 110vp → 收起底栏；
- * 手指向下滑超过 32vp 或回到顶部 → 立刻恢复。
+ * 底栏滚动收起：按真实滚动偏移的增量方向判定，不看手指触摸。
+ * 内容向下滚动（看后面的内容）累计超过阈值 → 收起；
+ * 向上回滚超过较小阈值、或回到顶部 → 展开。
+ * 横向手势、不可滚动页面、触底回弹都不会误触发。
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
 export class WpScroll {
-  private static startY: number = 0;
-  private static tracking: boolean = false;
+  /** 方向累计量（vp）：同一方向连续滚动才累加，反向清零 */
+  private static dirAcc: number = 0;
+  private static lastDir: number = 0;
+  /** List 的 onScroll 只给偏移不给增量，这里记上一次偏移换算方向 */
+  private static lastOffset: number = -1;
   /** 大标题是否已进入实心态（内容压到标题下面时必须实心，否则文字叠在一起） */
   private static headOn: boolean = false;
 
   static reset(): void {
-    WpScroll.startY = 0;
-    WpScroll.tracking = false;
+    WpScroll.dirAcc = 0;
+    WpScroll.lastDir = 0;
+    WpScroll.lastOffset = -1;
     AppStorage.setOrCreate('wpTabHide', false);
+  }
+
+  /** 只有绝对偏移的滚动容器（List）用这个；切页签/切子视图时 reset */
+  static observe(offset: number): void {
+    const delta: number = WpScroll.lastOffset < 0 ? 0 : offset - WpScroll.lastOffset;
+    WpScroll.lastOffset = offset;
+    WpScroll.onScroll(offset, delta);
   }
 
   /**
@@ -32,30 +44,42 @@ export class WpScroll {
     WpScroll.headSolid(false);
   }
 
-  /** 只观察，不消费手势 */
-  static track(event: TouchEvent): void {
-    if (event.touches.length === 0) {
+  private static setHidden(hidden: boolean): void {
+    if ((AppStorage.get<boolean>('wpTabHide') === true) === hidden) {
       return;
     }
-    const y: number = event.touches[0].y;
-    if (event.type === TouchType.Down) {
-      WpScroll.startY = y;
-      WpScroll.tracking = true;
+    AppStorage.setOrCreate('wpTabHide', hidden);
+    hilog.info(0x0000, 'WpScroll', hidden ? 'collapse' : 'expand');
+  }
+
+  /**
+   * 在 Scroll / List 的 onScroll 里调用。
+   * @param offset 当前绝对滚动偏移（vp），回到顶部时强制展开
+   * @param delta 本次 onScroll 的 yOffset 增量（vp）：正数=内容向下滚，负数=回滚
+   */
+  static onScroll(offset: number, delta: number): void {
+    if (offset <= 4) {
+      WpScroll.dirAcc = 0;
+      WpScroll.lastDir = 0;
+      WpScroll.setHidden(false);
       return;
     }
-    if (event.type !== TouchType.Move || !WpScroll.tracking) {
+    if (delta === 0) {
       return;
     }
-    const dy: number = WpScroll.startY - y;
+    const dir: number = delta > 0 ? 1 : -1;
+    if (dir !== WpScroll.lastDir) {
+      WpScroll.dirAcc = 0;
+      WpScroll.lastDir = dir;
+    }
+    WpScroll.dirAcc += Math.abs(delta);
     const hidden: boolean = AppStorage.get<boolean>('wpTabHide') === true;
-    if (!hidden && dy > 110) {
-      AppStorage.setOrCreate('wpTabHide', true);
-      hilog.info(0x0000, 'WpScroll', 'collapse dy=%{public}d', Math.round(dy));
-      WpScroll.startY = y;
-    } else if (hidden && dy < -32) {
-      AppStorage.setOrCreate('wpTabHide', false);
-      hilog.info(0x0000, 'WpScroll', 'expand dy=%{public}d', Math.round(dy));
-      WpScroll.startY = y;
+    if (!hidden && dir > 0 && WpScroll.dirAcc >= 32) {
+      WpScroll.dirAcc = 0;
+      WpScroll.setHidden(true);
+    } else if (hidden && dir < 0 && WpScroll.dirAcc >= 14) {
+      WpScroll.dirAcc = 0;
+      WpScroll.setHidden(false);
     }
   }
 }
