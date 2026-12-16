@@ -13,16 +13,16 @@ const W = 'M 120.85,29.21 C 120.85,29.62 120.72,29.99 120.47,30.33 C 120.21,30.6
 const w = (size, scale, dark) => {
   const c = size / 2;
   return `<g transform="translate(${c} ${c}) scale(${scale}) translate(-64 -64)" fill-rule="evenodd">
-    <path d="${W}" transform="translate(1.5 2.6)" fill="url(#accent)"/>
+    <path d="${W}" transform="translate(2.2 3.2)" fill="url(#accent)"/>
     <path d="${W}" fill="${dark ? 'url(#ink)' : 'url(#ink)'}"/>
   </g>`;
 };
 
 const defs = (dark) => `<defs>
   <linearGradient id="accent" gradientUnits="userSpaceOnUse" x1="0" y1="28" x2="0" y2="100">
-    <stop offset="0" stop-color="${dark ? '#5C8CFF' : '#2F5BFF'}" stop-opacity="0.35"/>
-    <stop offset="0.62" stop-color="${dark ? '#5C8CFF' : '#2F5BFF'}" stop-opacity="0.9"/>
-    <stop offset="1" stop-color="${dark ? '#8FC4FF' : '#2F5BFF'}"/>
+    <stop offset="0" stop-color="${dark ? '#6EA2FF' : '#2F5BFF'}" stop-opacity="0.5"/>
+    <stop offset="0.62" stop-color="${dark ? '#6EA2FF' : '#2F5BFF'}" stop-opacity="1"/>
+    <stop offset="1" stop-color="${dark ? '#9CC8FF' : '#3B63FF'}"/>
   </linearGradient>
   <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="0" y1="28" x2="0" y2="100">
     ${dark ? '<stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#DDE8FF"/>'
@@ -43,13 +43,13 @@ const iconTile = (dark) => svg(1024, `${dark
   ? `<defs><linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="1024"><stop offset="0" stop-color="#182232"/><stop offset="1" stop-color="#080B11"/></linearGradient></defs>`
   : bgDefs}
   <rect width="1024" height="1024" rx="224" fill="url(#bg)"/>
-  ${defs(dark)}${w(1024, 5.35, dark)}`);
+  ${defs(dark)}${w(1024, 5.9, dark)}`);
 
-const foreground = svg(1024, `${defs(false)}${w(1024, 5.35, false)}`);
-const darkForeground = svg(1024, `${defs(true)}${w(1024, 5.35, true)}`);
+const foreground = svg(1024, `${defs(false)}${w(1024, 5.9, false)}`);
+const darkForeground = svg(1024, `${defs(true)}${w(1024, 5.9, true)}`);
 const background = svg(1024, `${bgDefs}<rect width="1024" height="1024" fill="url(#bg)"/>`);
-const markLight = svg(512, `${defs(false)}${w(512, 3.78, false)}`);
-const markDark = svg(512, `${defs(true)}${w(512, 3.78, true)}`);
+const markLight = svg(512, `${defs(false)}${w(512, 3.95, false)}`);
+const markDark = svg(512, `${defs(true)}${w(512, 3.95, true)}`);
 
 const jobs = [
   { file: 'AppScope/resources/base/media/foreground.png', svg: foreground, transparent: true },
