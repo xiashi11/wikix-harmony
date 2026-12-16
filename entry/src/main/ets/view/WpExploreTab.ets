@@ -45,6 +45,15 @@ class ExploreRow {
   reason: string = '';
 }
 
+/** 历史上的今天的一条 */
+class OtdRow {
+  year: string = '';
+  text: string = '';
+  title: string = '';
+  page: string = '';
+  thumb: string = '';
+}
+
 /** 官方 For You 的一个模块（整屏纵向分页的一页），内部再横向翻卡 */
 class ForYouModule {
   key: string = '';
@@ -95,11 +104,7 @@ export struct WpExploreTab {
   @State tfaThumb: string = '';
   @State tfaSaved: boolean = false;
   @State newsRows: ExploreRow[] = [];
-  @State otdYear: string = '';
-  @State otdText: string = '';
-  @State otdThumb: string = '';
-  @State otdTitle: string = '';
-  @State otdPage: string = '';
+  @State otdRows: OtdRow[] = [];
   @State potdThumb: string = '';
   @State potdCaption: string = '';
   @State potdTitle: string = '';
@@ -125,6 +130,8 @@ export struct WpExploreTab {
   @State feedRev: number = 0;
   private scrollAcc: number = 0;
   private loadedLang: string = '';
+  /** 横向滑动开始时的卡片页：从推荐给你右滑回社群只在第一张卡时生效 */
+  private swipeStartPage: number = 0;
 
   aboutToAppear(): void {
     // 双击页签：回顶并重新拉取首页；双击标题栏：只回顶
@@ -294,28 +301,38 @@ export struct WpExploreTab {
     }
 
     const otd: WpOnThisDayItem[] | undefined = feed.onthisday;
-    if (otd !== undefined && otd.length > 0) {
-      const item: WpOnThisDayItem = otd[0];
-      this.otdYear = item.year === undefined ? '' : item.year.toString() + '年';
-      this.otdText = wpDecodeText(item.text ?? '');
-      const pages: WpSummary[] | undefined = item.pages;
-      if (pages !== undefined && pages.length > 0) {
-        // pages 第一项常是「1995年」这类年份页，点进去不是事件本身；跳过年份页取具体条目
-        let picked: WpSummary = pages[0];
-        for (let i = 0; i < pages.length; i++) {
-          const p: WpSummary = pages[i];
-          const isYear: boolean = /^\d+年?$/.test(p.title) ||
-            (p.description !== undefined && p.description.indexOf('年份') >= 0);
-          if (!isYear) {
-            picked = p;
-            break;
-          }
+    const otdRows: OtdRow[] = [];
+    if (otd !== undefined) {
+      for (let i = 0; i < otd.length && otdRows.length < 3; i++) {
+        const item: WpOnThisDayItem = otd[i];
+        const text: string = wpDecodeText(item.text ?? '');
+        if (text.length === 0) {
+          continue;
         }
-        this.otdTitle = wpDecodeText(picked.title);
-        this.otdPage = wpDecodeText(picked.title);
-        this.otdThumb = picked.thumbnail === undefined ? '' : picked.thumbnail.source;
+        const row: OtdRow = new OtdRow();
+        row.year = item.year === undefined ? '' : item.year.toString() + '年';
+        row.text = text;
+        const pages: WpSummary[] | undefined = item.pages;
+        if (pages !== undefined && pages.length > 0) {
+          // pages 第一项常是「1995年」这类年份页，点进去不是事件本身；跳过年份页取具体条目
+          let picked: WpSummary = pages[0];
+          for (let j = 0; j < pages.length; j++) {
+            const p: WpSummary = pages[j];
+            const isYear: boolean = /^\d+年?$/.test(p.title) ||
+              (p.description !== undefined && p.description.indexOf('年份') >= 0);
+            if (!isYear) {
+              picked = p;
+              break;
+            }
+          }
+          row.title = wpDecodeText(picked.title);
+          row.page = wpDecodeText(picked.title);
+          row.thumb = picked.thumbnail === undefined ? '' : picked.thumbnail.source;
+        }
+        otdRows.push(row);
       }
     }
+    this.otdRows = otdRows;
 
     const image: WpFeedImage | undefined = feed.image;
     if (image !== undefined) {
@@ -439,10 +456,10 @@ export struct WpExploreTab {
       return;
     }
     const tfaKey: string = this.tfaTitle;
-    const otdKey: string = this.otdTitle;
     const titles: string[] = [];
     const newsKeys: string[] = [];
     const mostKeys: string[] = [];
+    const otdKeys: string[] = [];
     if (tfaKey.length > 0) {
       titles.push(tfaKey);
     }
@@ -450,8 +467,11 @@ export struct WpExploreTab {
       newsKeys.push(this.newsRows[i].title);
       titles.push(this.newsRows[i].title);
     }
-    if (otdKey.length > 0) {
-      titles.push(otdKey);
+    for (let i = 0; i < this.otdRows.length; i++) {
+      otdKeys.push(this.otdRows[i].title);
+      if (this.otdRows[i].title.length > 0) {
+        titles.push(this.otdRows[i].title);
+      }
     }
     for (let i = 0; i < this.mostReadRows.length; i++) {
       mostKeys.push(this.mostReadRows[i].title);
@@ -502,12 +522,19 @@ export struct WpExploreTab {
       newsRows.push(row);
     }
     this.newsRows = newsRows;
-    if (otdKey.length > 0) {
-      const otdTo: string | undefined = titleMap.get(otdKey);
-      if (otdTo !== undefined) {
-        this.otdTitle = wpDecodeText(otdTo);
+    const otdLocalized: OtdRow[] = [];
+    for (let i = 0; i < this.otdRows.length; i++) {
+      const row: OtdRow = this.otdRows[i];
+      const oldTitle: string = otdKeys[i];
+      if (oldTitle.length > 0) {
+        const nt: string | undefined = titleMap.get(oldTitle);
+        if (nt !== undefined && WpExploreTab.looksLikeTitle(nt)) {
+          row.title = wpDecodeText(nt);
+        }
       }
+      otdLocalized.push(row);
     }
+    this.otdRows = otdLocalized;
     const mostRows: ExploreRow[] = [];
     for (let i = 0; i < this.mostReadRows.length; i++) {
       const row: ExploreRow = this.mostReadRows[i];
@@ -527,7 +554,14 @@ export struct WpExploreTab {
     if (this.variant !== 'zh-tw') {
       this.tfaTitle = WpHz.toSimplified(this.tfaTitle);
       this.tfaDesc = WpHz.toSimplified(this.tfaDesc);
-      this.otdTitle = WpHz.toSimplified(this.otdTitle);
+      const normOtd: OtdRow[] = [];
+      for (let i = 0; i < this.otdRows.length; i++) {
+        const row: OtdRow = this.otdRows[i];
+        row.title = WpHz.toSimplified(row.title);
+        row.text = WpHz.toSimplified(row.text);
+        normOtd.push(row);
+      }
+      this.otdRows = normOtd;
       const normNews: ExploreRow[] = [];
       for (let i = 0; i < this.newsRows.length; i++) {
         const row: ExploreRow = this.newsRows[i];
@@ -1232,41 +1266,56 @@ export struct WpExploreTab {
   onThisDaySection() {
     Column() {
       WpSectionHeader({ title: '历史上的今天' })
-      Row({ space: 12 }) {
-        Column({ space: 6 }) {
-          Text(this.otdYear)
-            .fontSize(20)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.wp_brand'))
-          Text(this.otdText)
-            .fontSize(14)
-            .lineHeight(22)
-            .fontColor($r('sys.color.font_secondary'))
-            .maxLines(4)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
+      Column() {
+        ForEach(this.otdRows, (item: OtdRow, index: number) => {
+          Column() {
+            Row({ space: 12 }) {
+              Column({ space: 3 }) {
+                Text(item.year)
+                  .fontSize(18)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor($r('app.color.wp_brand'))
+                if (item.title.length > 0) {
+                  Text(item.title)
+                    .fontSize(11)
+                    .fontColor($r('sys.color.font_tertiary'))
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+              }
+              .width(78)
+              .alignItems(HorizontalAlign.Start)
 
-        if (this.otdThumb.length > 0) {
-          Image(WpApi.imageUrl(this.otdThumb))
-            .width(84)
-            .height(84)
-            .borderRadius(12)
-            .objectFit(ImageFit.Cover)
-            .backgroundColor($r('sys.color.comp_background_tertiary'))
-        }
+              Text(item.text)
+                .fontSize(14)
+                .lineHeight(22)
+                .fontColor($r('sys.color.font_secondary'))
+                .maxLines(4)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+            .alignItems(VerticalAlign.Top)
+
+            if (index < this.otdRows.length - 1) {
+              Divider()
+                .color($r('sys.color.comp_divider'))
+                .margin({ left: 16, right: 16 })
+            }
+          }
+          .width('100%')
+          .onClick(() => {
+            if (item.title.length > 0) {
+              this.openArticle(item.title, '', item.thumb, item.page);
+            }
+          })
+        }, (item: OtdRow, index: number) => 'otd_' + index.toString() + '_' + item.year + '_' + item.title)
       }
       .width('100%')
-      .padding(16)
+      .clip(true)
       .borderRadius(16)
       .backgroundColor($r('sys.color.comp_background_list_card'))
-      .alignItems(VerticalAlign.Top)
-      .onClick(() => {
-        if (this.otdTitle.length > 0) {
-          this.openArticle(this.otdTitle, '', this.otdThumb, this.otdPage);
-        }
-      })
     }
     .width('100%')
   }
@@ -1392,6 +1441,31 @@ export struct WpExploreTab {
     .padding({ top: 16 })
   }
 
+  private setHomeMode(mode: string): void {
+    if (this.homeMode === mode) {
+      return;
+    }
+    this.homeMode = mode;
+    WpScroll.headSolid(false);
+    if (mode === 'foryou' && this.forYouModules.length === 0 && !this.recLoading) {
+      this.loadForYou();
+    }
+  }
+
+  /** 社群 ↔ 推荐给你 横向切换：推荐给你右滑回社群只在模块第一张卡时放行 */
+  private onHomeSwipe(dx: number): void {
+    if (this.loading || this.failed) {
+      return;
+    }
+    if (this.homeMode === 'community' && dx < -64) {
+      this.setHomeMode('foryou');
+      WpHaptic.tap();
+    } else if (this.homeMode === 'foryou' && dx > 64 && this.swipeStartPage === 0) {
+      this.setHomeMode('community');
+      WpHaptic.tap();
+    }
+  }
+
   @Builder
   modeChip(mode: string, label: string) {
     Column({ space: 6 }) {
@@ -1409,11 +1483,7 @@ export struct WpExploreTab {
     .alignItems(HorizontalAlign.Center)
     .padding({ top: 8, bottom: 4 })
     .onClick(() => {
-      this.homeMode = mode;
-      WpScroll.headSolid(false);
-      if (mode === 'foryou' && this.forYouModules.length === 0 && !this.recLoading) {
-        this.loadForYou();
-      }
+      this.setHomeMode(mode);
       WpHaptic.tap();
     })
   }
@@ -1568,30 +1638,39 @@ export struct WpExploreTab {
   @Builder
   fyTextSlide(mod: ForYouModule, mi: number, item: ExploreRow, pi: number, pal: FyPalette, active: number) {
     Column({ space: 10 }) {
-      Column({ space: 0 }) {
-        Text(this.fyLead(item))
-          .fontSize(23)
-          .fontFamily('serif')
-          .fontWeight(FontWeight.Medium)
-          .fontColor(pal.fgText)
-          .lineHeight(35)
-          .maxLines(9)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
-          .layoutWeight(1)
+      Column() {
+        // 正文独占可伸缩区域并裁剪，底部标题区固定，长文不会再压到标题上
+        Column() {
+          Text(this.fyLead(item))
+            .fontSize(23)
+            .fontFamily('serif')
+            .fontWeight(FontWeight.Medium)
+            .fontColor(pal.fgText)
+            .lineHeight(34)
+            .maxLines(8)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .clip(true)
+        .alignItems(HorizontalAlign.Start)
+
         Row()
           .width(48)
           .height(1)
           .backgroundColor(pal.fgText)
           .opacity(0.35)
           .margin({ top: 12, bottom: 12 })
+
         Row({ space: 8 }) {
-          Column({ space: 3 }) {
+          Column({ space: 4 }) {
             Text(item.title)
               .fontSize(18)
               .fontFamily('serif')
               .fontWeight(FontWeight.Bold)
               .fontColor(pal.fgText)
+              .lineHeight(24)
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
@@ -1612,10 +1691,11 @@ export struct WpExploreTab {
           this.fyMenuButton(mod, mi, item, pi, pal.fgText)
         }
         .width('100%')
-        .alignItems(VerticalAlign.Center)
+        .alignItems(VerticalAlign.Top)
       }
       .width('100%')
       .layoutWeight(1)
+      .clip(true)
       .padding({ left: 20, right: 14, top: 22, bottom: 16 })
       .borderRadius(16)
       .alignItems(HorizontalAlign.Start)
@@ -1631,6 +1711,7 @@ export struct WpExploreTab {
     .height('100%')
     .padding({ left: 16, right: 16, top: 14, bottom: 6 })
     .alignItems(HorizontalAlign.Start)
+    .clip(true)
     .backgroundColor(pal.bg)
     .onClick(() => {
       this.openArticle(item.title, item.description, item.thumb, item.page);
@@ -1749,6 +1830,7 @@ export struct WpExploreTab {
     }
     .indicator(false)
     .loop(false)
+    .index(mod.page)
     .displayCount(1)
     .itemSpace(0)
     .cachedCount(1)
@@ -1851,7 +1933,9 @@ export struct WpExploreTab {
       .onChange((index: number) => {
         this.fyModuleIndex = index;
         this.fyActiveModule = index;
-        this.fyActivePage = 0;
+        const cur: ForYouModule | undefined = index >= 0 && index < this.forYouModules.length ?
+          this.forYouModules[index] : undefined;
+        this.fyActivePage = cur === undefined ? 0 : cur.page;
       })
     }
   }
@@ -1871,7 +1955,7 @@ export struct WpExploreTab {
             .width('100%')
           } else if (key === 'news' && this.newsRows.length > 0) {
             this.newsSection()
-          } else if (key === 'onthisday' && this.otdText.length > 0) {
+          } else if (key === 'onthisday' && this.otdRows.length > 0) {
             this.onThisDaySection()
           } else if (key === 'picture' && this.potdThumb.length > 0) {
             this.pictureSection()
@@ -1949,6 +2033,15 @@ export struct WpExploreTab {
           .width('100%')
           .height('100%')
           .layoutWeight(1)
+          .parallelGesture(
+            PanGesture({ direction: PanDirection.Horizontal, distance: 20 })
+              .onActionStart(() => {
+                this.swipeStartPage = this.fyActivePage;
+              })
+              .onActionEnd((event: GestureEvent) => {
+                this.onHomeSwipe(event.offsetX);
+              })
+          )
         } else {
           Refresh({ refreshing: $$this.refreshing }) {
             Scroll(this.mainScroller) {
@@ -1982,6 +2075,15 @@ export struct WpExploreTab {
             .height('100%')
           }
           .layoutWeight(1)
+          .gesture(
+            PanGesture({ direction: PanDirection.Horizontal, distance: 20 })
+              .onActionStart(() => {
+                this.swipeStartPage = this.fyActivePage;
+              })
+              .onActionEnd((event: GestureEvent) => {
+                this.onHomeSwipe(event.offsetX);
+              })
+          )
           .onOffsetChange((value: number) => {
             this.pullT = Math.min(1, value / 72);
           })

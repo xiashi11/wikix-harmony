@@ -60,7 +60,7 @@ struct MainPage {
   /** 其他页面请求切到某个底部页签（如已保存页引导卡点「开始」去探索页），切完即复位 */
   @StorageLink('wpJumpTab') @Watch('onJumpTab') jumpTab: number = -1;
   @StorageProp('wpOnboarded') onboarded: boolean = true;
-  @StorageProp('wpTabHide') tabHide: boolean = false;
+  @StorageProp('wpTabHide') @Watch('onTabHideChanged') tabHide: boolean = false;
   /** 内容滚动后标题栏要实心：沉浸材质在模拟器上不采样栏下内容，会跟正文叠字 */
   @StorageProp('wpHeadSolid') headSolid: boolean = false;
   /**
@@ -113,11 +113,36 @@ struct MainPage {
     return WpStore.langName(this.lang);
   }
 
+  private barHidden(): boolean {
+    return this.tabHide || this.detailOpen;
+  }
+
+  /**
+   * 底栏显隐统一走系统 TabsController 的平移/透明度接口，
+   * 不再改 barHeight 或撤掉 barFloatingStyle，避免材质底板和按钮各自瞬移。
+   */
+  private syncTabBar(): void {
+    const hidden: boolean = this.barHidden();
+    try {
+      this.getUIContext().animateTo({ duration: WpMotion.base, curve: WpMotion.soft }, () => {
+        this.tabsController.setTabBarTranslate({ x: 0, y: hidden ? 96 : 0 });
+        this.tabsController.setTabBarOpacity(hidden ? 0 : 1);
+      });
+    } catch (e) {
+      // Tabs 尚未挂载时忽略
+    }
+  }
+
+  onTabHideChanged(): void {
+    this.syncTabBar();
+  }
+
   /** 详情页关闭后把底栏放回来（底栏可能因为上滑被收起过） */
   onDetailOpenChanged(): void {
     if (!this.detailOpen) {
       AppStorage.setOrCreate('wpTabHide', false);
     }
+    this.syncTabBar();
   }
 
   aboutToAppear(): void {
@@ -137,6 +162,9 @@ struct MainPage {
     };
     this.consumeDeepLink(this.deepLink);
     this.onRoute();
+    setTimeout(() => {
+      this.syncTabBar();
+    }, 0);
   }
 
   /** 二级页的显隐由各 NavDestination 自己的 onShown/onHidden 上报（pop 不走拦截回调，见 watchDepth 的历史问题） */
@@ -841,14 +869,14 @@ struct MainPage {
           }
           .tabBar(this.emptyTabBar())
         }
-        .barHeight((this.tabHide || this.detailOpen) ? 0 : 64, true)
+        .barHeight(64)
         .barOverlap(true)
         .barBackgroundColor(Color.Transparent)
         .scrollable(false)
         .animationDuration(WpMotion.base)
         // 系统悬浮页签：胶囊底板由沉浸材质系统合成（折射 + 边缘高光 + 点光源），
         // mask 是底栏下方随内容滚动的渐隐遮罩，系统自带上沿渐变，不用再手绘沉降层。
-        .barFloatingStyle((this.tabHide || this.detailOpen) ? undefined : {
+        .barFloatingStyle({
           barSideMargin: 14,
           barBottomMargin: this.bottomInset + 10,
           maskColor: wpBarMask(wpSurfaceLevel(this.matBar, this.materialLevel), this.dark),
@@ -856,9 +884,12 @@ struct MainPage {
           systemMaterial: wpSurfaceMaterial(this.matBar, this.materialLevel),
           adaptToHandedness: this.handOn
         })
-        .animation({ duration: WpMotion.base, curve: WpMotion.spring })
+        .animation({ duration: WpMotion.base, curve: WpMotion.soft })
         .width('100%')
         .height('100%')
+        .onAppear(() => {
+          this.syncTabBar();
+        })
         .onChange((index: number) => {
         hilog.info(0x0000, 'WpTabs', 'Tabs onChange index=%{public}d', index);
               this.activeTab = index;
@@ -880,7 +911,11 @@ struct MainPage {
         .height(64)
         .padding({ left: 14, right: 14 })
         .margin({ bottom: this.bottomInset + 10 })
-        .visibility((this.tabHide || this.detailOpen) ? Visibility.None : Visibility.Visible)
+        .translate({ y: this.barHidden() ? 96 : 0 })
+        .opacity(this.barHidden() ? 0 : 1)
+        .enabled(!this.barHidden())
+        .hitTestBehavior(this.barHidden() ? HitTestMode.None : HitTestMode.Default)
+        .animation({ duration: WpMotion.base, curve: WpMotion.soft })
         // 用默认命中策略：这一层必须自己吃掉点击，不能用 Transparent，
         // 否则事件会穿透到下层 Tabs 的页签条，Tabs 会把索引重置成第 0 个（双击活动跳探索就是这么来的）
       }
