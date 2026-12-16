@@ -146,7 +146,7 @@ export struct WpMoreTab {
                 .fontSize(16)
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('sys.color.font_primary'))
-              Text('原生 ArkUI 客户端 · 版本 1.4.9')
+              Text('原生 ArkUI 客户端 · 版本 1.1')
                 .fontSize(12)
                 .fontColor($r('sys.color.font_secondary'))
             }
