@@ -21,6 +21,10 @@ Wikipedia 的 HarmonyOS 原生客户端，使用 ArkTS 与 ArkUI 声明式开发
 
 发布包为未签名 release HAP，仅适合模拟器安装；真机需要自行在 DevEco Studio 中签名。
 
+## 更新说明
+
+各版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 构建
 
 环境：DevEco Studio 5.0 及以上，HarmonyOS SDK API 26，手机设备。
