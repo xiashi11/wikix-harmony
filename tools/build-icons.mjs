@@ -31,9 +31,9 @@ const defs = (dark) => `<defs>
 </defs>`;
 
 const bgDefs = `<defs>
-  <linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="1024" y2="1024">
+  <linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="1024">
     <stop offset="0" stop-color="#FFFFFF"/>
-    <stop offset="1" stop-color="#E8EEF8"/>
+    <stop offset="1" stop-color="#FFFFFF"/>
   </linearGradient>
 </defs>`;
 
