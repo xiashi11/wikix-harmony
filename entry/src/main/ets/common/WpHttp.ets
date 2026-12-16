@@ -27,6 +27,8 @@ export class WpHttp {
 
   /** 最近一次失败的 HTTP 状态码：429 表示被维基限流，上层据此给准确提示 */
   static lastStatus: number = 0;
+  /** 最近一次异常详情（网络断开、证书、超时等） */
+  static lastError: string = '';
 
   /**
    * 取文本。冷启动首个请求容易撞上「应用级代理还没装好」的空窗，
@@ -87,6 +89,8 @@ export class WpHttp {
   static async call(method: http.RequestMethod, url: string, headers: Record<string, string>,
     form: string): Promise<WpResponse> {
     const out: WpResponse = new WpResponse();
+    WpHttp.lastStatus = 0;
+    WpHttp.lastError = '';
     const client = http.createHttp();
     try {
       const h: Record<string, string> = {};
@@ -109,12 +113,14 @@ export class WpHttp {
       };
       const resp = await client.request(url, options);
       out.code = resp.responseCode;
+      WpHttp.lastStatus = resp.responseCode;
       if (resp.result !== undefined && resp.result !== null) {
         out.body = resp.result as string;
       }
       out.cookies = WpHttp.readSetCookie(resp.header);
     } catch (err) {
-      hilog.error(WP_LOG_DOMAIN, WP_TAG, 'call failed %{public}s', JSON.stringify(err));
+      WpHttp.lastError = JSON.stringify(err);
+      hilog.error(WP_LOG_DOMAIN, WP_TAG, 'call failed %{public}s', WpHttp.lastError);
     } finally {
       client.destroy();
     }

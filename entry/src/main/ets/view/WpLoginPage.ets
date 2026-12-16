@@ -83,14 +83,19 @@ export struct WpLoginPage {
     this.busy = true;
     this.msg = '正在登录…';
     let err: string = '';
-    if (this.mode === 'bot') {
-      err = await WpAuth.signIn(this.account, this.password);
-    } else if (this.needOath) {
-      err = await WpAuth.signInOath(this.oath);
-    } else {
-      err = await WpAuth.signInClient(this.account, this.password);
+    try {
+      if (this.mode === 'bot') {
+        err = await WpAuth.signIn(this.account, this.password);
+      } else if (this.needOath) {
+        err = await WpAuth.signInOath(this.oath);
+      } else {
+        err = await WpAuth.signInClient(this.account, this.password);
+      }
+    } catch (e) {
+      err = '登录出错：' + JSON.stringify(e);
+    } finally {
+      this.busy = false;
     }
-    this.busy = false;
     if (err === 'NEED_OATH') {
       this.needOath = true;
       this.oath = '';
@@ -110,8 +115,15 @@ export struct WpLoginPage {
     this.syncMsg = '已登录：' + this.user + '，正在同步阅读列表…';
     WpHaptic.tap();
     // 登录完自动同步一次：拉回账号里的，并把本机独有的推上去
-    const pulled: number = await WpWiki.pullLists();
-    const pushed: number = await WpWiki.pushLists();
+    let pulled: number = -1;
+    let pushed: number = -1;
+    try {
+      pulled = await WpWiki.pullLists();
+      pushed = await WpWiki.pushLists();
+    } catch (e) {
+      this.syncMsg = '已登录：' + this.user + '；同步出错，请稍后手动同步';
+      return;
+    }
     if (pulled < 0 && pushed < 0) {
       this.syncMsg = '已登录：' + this.user + '；同步失败，请检查网络或代理后重试';
     } else {
@@ -241,7 +253,7 @@ export struct WpLoginPage {
     NavDestination() {
       Scroll() {
         Column() {
-          Column().width('100%').height(0)
+          Column().width('100%').height(56 + this.topInset + 8)
 
           if (this.user.length > 0) {
             // ── 已登录 ──
@@ -423,9 +435,10 @@ export struct WpLoginPage {
 
             if (this.msg.length > 0) {
               Text(this.msg)
-                .fontSize(12)
-                .lineHeight(18)
-                .fontColor($r('sys.color.font_secondary'))
+                .fontSize(13)
+                .lineHeight(19)
+                .fontColor(this.msg === '正在登录…' || this.needOath
+                  ? $r('sys.color.font_secondary') : $r('sys.color.warning'))
                 .width('100%')
                 .margin({ top: 10 })
             }
