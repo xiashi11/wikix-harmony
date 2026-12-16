@@ -13,16 +13,16 @@ const W = 'M 120.85,29.21 C 120.85,29.62 120.72,29.99 120.47,30.33 C 120.21,30.6
 const w = (size, scale, dark) => {
   const c = size / 2;
   return `<g transform="translate(${c} ${c}) scale(${scale}) translate(-64 -64)" fill-rule="evenodd">
-    <path d="${W}" transform="translate(2.2 3.2)" fill="url(#accent)"/>
+    <path d="${W}" transform="translate(2.7 3.7)" fill="url(#accent)"/>
     <path d="${W}" fill="${dark ? 'url(#ink)' : 'url(#ink)'}"/>
   </g>`;
 };
 
 const defs = (dark) => `<defs>
   <linearGradient id="accent" gradientUnits="userSpaceOnUse" x1="0" y1="28" x2="0" y2="100">
-    <stop offset="0" stop-color="${dark ? '#6EA2FF' : '#2F5BFF'}" stop-opacity="0.5"/>
-    <stop offset="0.62" stop-color="${dark ? '#6EA2FF' : '#2F5BFF'}" stop-opacity="1"/>
-    <stop offset="1" stop-color="${dark ? '#9CC8FF' : '#3B63FF'}"/>
+    <stop offset="0" stop-color="${dark ? '#5C96FF' : '#264FFF'}" stop-opacity="0.62"/>
+    <stop offset="0.62" stop-color="${dark ? '#5C96FF' : '#264FFF'}" stop-opacity="1"/>
+    <stop offset="1" stop-color="${dark ? '#8CC2FF' : '#2F5BFF'}"/>
   </linearGradient>
   <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="0" y1="28" x2="0" y2="100">
     ${dark ? '<stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#DDE8FF"/>'
