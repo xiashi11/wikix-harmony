@@ -5,7 +5,7 @@ import { WpNav, WpPageParam } from '../common/WpNav';
 import { WpBackButton, WpIcon } from '../common/WpIcon';
 import { wpImmersiveMaterial } from '../common/WpGlass';
 import { WpAuth } from '../common/WpAuth';
-import { WpWiki } from '../model/WpWiki';
+import { WpWiki, WpEditSource } from '../model/WpWiki';
 import { WpApi } from '../model/WpApi';
 import { WpHttp, WpResponse } from '../common/WpHttp';
 import { WpHaptic } from '../common/WpMotion';
@@ -45,6 +45,10 @@ export struct WpEditPage {
   @State previewOn: boolean = false;
   @State previewDoc: WpWikiDoc = new WpWikiDoc();
   @State signedIn: boolean = false;
+  @State minor: boolean = false;
+  @State watchPage: boolean = false;
+  /** 进入编辑时读到的版本号，保存时作为 basetimestamp 检测冲突 */
+  private baseRevid: number = 0;
   /** 光标/选区位置，工具条按它插入标记 */
   @State selStart: number = 0;
   @State selEnd: number = 0;
@@ -95,7 +99,9 @@ export struct WpEditPage {
 
   private async load(): Promise<void> {
     this.loading = true;
-    const full: string = await WpWiki.wikitext(this.lang, this.title);
+    const src: WpEditSource = await WpWiki.editSource(this.lang, this.title);
+    const full: string = src.text;
+    this.baseRevid = src.revid;
     this.fullText = full;
     if (this.section.length > 0) {
       this.text = WpEditPage.sectionBody(full, this.section);
@@ -582,7 +588,8 @@ export struct WpEditPage {
     this.busy = true;
     this.msg = '正在保存…';
     const finalText: string = this.section.length > 0 ? this.spliceSection() : this.currentBody();
-    const err: string = await WpWiki.save(this.lang, this.title, finalText, this.summary);
+    const err: string = await WpWiki.save(this.lang, this.title, finalText, this.summary,
+      this.minor, this.watchPage, this.baseRevid);
     this.busy = false;
     if (err.length > 0) {
       this.msg = err;
@@ -1265,6 +1272,47 @@ export struct WpEditPage {
             .onChange((v: string) => {
               this.summary = v;
             })
+
+          Row({ space: 10 }) {
+            Checkbox()
+              .select(this.minor)
+              .selectedColor($r('app.color.wp_brand'))
+              .hitTestBehavior(HitTestMode.None)
+            Text('标记为小编辑')
+              .fontSize(13)
+              .fontColor($r('sys.color.font_primary'))
+              .layoutWeight(1)
+          }
+          .width('100%')
+          .height(34)
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.minor = !this.minor;
+          })
+
+          Row({ space: 10 }) {
+            Checkbox()
+              .select(this.watchPage)
+              .selectedColor($r('app.color.wp_brand'))
+              .hitTestBehavior(HitTestMode.None)
+            Text('保存后监视此页面')
+              .fontSize(13)
+              .fontColor($r('sys.color.font_primary'))
+              .layoutWeight(1)
+          }
+          .width('100%')
+          .height(34)
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.watchPage = !this.watchPage;
+          })
+
+          Text('保存即表示你同意以 CC BY-SA 4.0 发布本次修改，内容应为原创或来自可兼容的来源。')
+            .fontSize(11)
+            .lineHeight(16)
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+            .margin({ top: 2 })
 
           if (this.msg.length > 0) {
             Text(this.msg)

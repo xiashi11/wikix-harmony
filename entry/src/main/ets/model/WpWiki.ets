@@ -22,6 +22,13 @@ export class WpWatchResult {
   error: string = '';
 }
 
+/** 编辑前读到的原文与版本号：保存时带 basetimestamp 才能发现编辑冲突 */
+export class WpEditSource {
+  text: string = '';
+  revid: number = 0;
+  error: string = '';
+}
+
 /** 一条账号贡献（action=query&list=usercontribs） */
 export class WpContribution {
   title: string = '';
@@ -137,27 +144,41 @@ export class WpWiki {
   }
 
   // ── 编辑 ──────────────────────────────────────────────────
-  /** wikitext 原文（含"条目不存在"的情况；读操作不需要登录，直接走条目所在语言站点） */
-  static async wikitext(lang: string, title: string): Promise<string> {
+  /** 读取 wikitext 原文和当前 revid；保存时把它作为 basetimestamp 检测编辑冲突 */
+  static async editSource(lang: string, title: string): Promise<WpEditSource> {
+    const res: WpEditSource = new WpEditSource();
     const url: string = WpApi.baseUrl(lang) + '/w/api.php?action=parse&format=json&formatversion=2' +
-      '&page=' + encodeURIComponent(title) + '&prop=wikitext&redirects=1';
+      '&page=' + encodeURIComponent(title) + '&prop=wikitext%7Crevid&redirects=1';
     const raw: string = await WpHttp.getText(url);
     if (raw.length === 0) {
-      return '';
+      res.error = '没取到条目原文，请检查网络或代理';
+      return res;
+    }
+    const rev: RegExpMatchArray | null = raw.match(/"revid"\s*:\s*(\d+)/);
+    if (rev !== null && rev.length > 1) {
+      res.revid = parseInt(rev[1]);
     }
     const m: RegExpMatchArray | null = raw.match(/"wikitext"\s*:\s*"((?:[^"\\]|\\.)*)"/);
     if (m === null || m.length < 2) {
-      return '';
+      res.error = '没取到条目原文，请检查网络或代理';
+      return res;
     }
     try {
-      return JSON.parse('"' + m[1] + '"') as string;
+      res.text = JSON.parse('"' + m[1] + '"') as string;
     } catch (err) {
-      return m[1];
+      res.text = m[1];
     }
+    return res;
   }
 
-  /** 保存编辑：成功返回空串 */
-  static async save(lang: string, title: string, text: string, summary: string): Promise<string> {
+  /** wikitext 原文（含"条目不存在"的情况；读操作不需要登录，直接走条目所在语言站点） */
+  static async wikitext(lang: string, title: string): Promise<string> {
+    return (await WpWiki.editSource(lang, title)).text;
+  }
+
+  /** 保存编辑：成功返回空串；带 baseRevid 时由 MediaWiki 检测编辑冲突 */
+  static async save(lang: string, title: string, text: string, summary: string,
+    minor: boolean = false, watchPage: boolean = false, baseRevid: number = 0): Promise<string> {
     if (!WpAuth.signedIn()) {
       return '先登录才能保存';
     }
@@ -169,6 +190,9 @@ export class WpWiki {
       '&title=' + encodeURIComponent(title) +
       '&text=' + encodeURIComponent(text) +
       '&summary=' + encodeURIComponent(summary.length > 0 ? summary : '通过 WikiX 编辑') +
+      (minor ? '&minor=1' : '') +
+      (watchPage ? '&watchlist=watch' : '') +
+      (baseRevid > 0 ? '&basetimestamp=' + baseRevid.toString() : '') +
       '&token=' + encodeURIComponent(token);
     return await WpWiki.finishEdit(form);
   }
@@ -204,6 +228,12 @@ export class WpWiki {
     }
     if (code === 'abusefilter-disallowed') {
       return '内容触发了站点的防滥用过滤器';
+    }
+    if (code === 'editconflict') {
+      return '编辑冲突：这个条目在你编辑期间已被其他人修改。请先复制你的改动，返回重新进入编辑后再合并保存';
+    }
+    if (code === 'badcaptcha' || code === 'captcha') {
+      return '站点要求输入验证码，当前客户端暂不支持验证码编辑';
     }
     const info: RegExpMatchArray | null = raw.match(/"info"\s*:\s*"([^"]+)"/);
     if (info !== null && info.length > 1) {
