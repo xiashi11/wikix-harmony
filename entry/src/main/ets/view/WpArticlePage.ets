@@ -120,9 +120,7 @@ export struct WpArticlePage {
   /** 面板展开进度（0–1）：给边缘流光与顶栏联动用，系统 sheet 自己负责形变 */
   @State sheetProg: number = 0;
   @State pickerLists: WpSavedList[] = [];
-  @State currentListId: string = '';
-  /** 列表选择面板是不是「点保存」弹出来的：是的话不选直接关掉要落到默认列表 */
-  @State pickerFromSave: boolean = false;
+  @State pickedIds: string[] = [];
   @State langLinks: WpLangLink[] = [];
   /** 条目内查找 */
   @State showFind: boolean = false;
@@ -1032,44 +1030,27 @@ export struct WpArticlePage {
   private toggleSave(): void {
     this.punchStar();
     if (this.saved) {
-      this.pickerFromSave = false;
+      const ids: string[] = WpStore.listIdsOf(this.langCode, this.articleTitle);
+      const names: string[] = [];
+      for (let i = 0; i < ids.length; i++) {
+        const l: WpSavedList | null = WpStore.getList(ids[i]);
+        if (l !== null) {
+          names.push(l.name);
+        }
+      }
       WpStore.removeEntry(this.langCode, this.articleTitle).then(() => {
         this.saved = false;
         this.savedRev = this.savedRev + 1;
         this.getUIContext().getPromptAction().showToast({ message: '已从阅读列表移除' });
-        // 登录状态下把这一步同步到账号，别让本地和云端各说各话
-        WpWiki.removeEntry('默认列表', this.langCode, this.articleTitle);
+        if (WpAuth.signedIn()) {
+          for (let i = 0; i < names.length; i++) {
+            WpWiki.removeEntry(names[i], this.langCode, this.articleTitle);
+          }
+        }
       });
     } else {
-      // 先弹列表让用户挑；不挑直接关掉的话，在 closeSheet 里兜底存进默认列表
-      this.pickerFromSave = true;
-      this.pickerLists = WpStore.getLists();
-      this.currentListId = WpStore.listIdOf(this.langCode, this.articleTitle);
-      this.openSheet('lists');
+      this.openListPicker();
     }
-  }
-
-  /** 存进默认列表（点保存后没选列表直接关掉时的兜底） */
-  private saveToDefaultNow(): void {
-    if (this.saved) {
-      return;
-    }
-    const thumb: string = this.param === null ? '' : this.param.thumb;
-    WpStore.saveToDefault(this.langCode, this.articleTitle, this.articleDesc, thumb).then(() => {
-      this.saved = true;
-      this.savedRev = this.savedRev + 1;
-      this.getUIContext().getPromptAction().showToast({ message: '未选列表，已保存到默认列表' });
-      WpWiki.pushEntry('默认列表', this.langCode, this.articleTitle);
-    });
-  }
-
-  /** 列表面板关掉时调用：是从「点保存」进来的且还没存，就落到默认列表 */
-  private settleSavePicker(): void {
-    if (!this.pickerFromSave) {
-      return;
-    }
-    this.pickerFromSave = false;
-    this.saveToDefaultNow();
   }
 
   @Builder
@@ -1444,7 +1425,7 @@ export struct WpArticlePage {
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                 if (item.description !== undefined && item.description.length > 0) {
-                  Text(item.description)
+                  Text(WpApi.display(item.description))
                     .fontSize(12)
                     .fontColor(this.subTextColor())
                     .maxLines(1)
@@ -1473,37 +1454,39 @@ export struct WpArticlePage {
     .justifyContent(FlexAlign.Start)
   }
 
-  /** 保存到指定阅读列表 */
+  /** 打开阅读列表选择面板（可多选） */
   private openListPicker(): void {
-    this.pickerFromSave = false;
     this.pickerLists = WpStore.getLists();
-    this.currentListId = WpStore.listIdOf(this.langCode, this.articleTitle);
+    this.pickedIds = WpStore.listIdsOf(this.langCode, this.articleTitle);
     this.openSheet('lists');
   }
 
-  private async moveToList(listId: string): Promise<void> {
+  private async toggleInList(listId: string): Promise<void> {
     const param: WpArticleParam | null = this.param;
     const thumb: string = param === null ? '' : param.thumb;
-    // 先清掉兜底标记：选好了列表就不该再往默认列表写一份
-    this.pickerFromSave = false;
-    const prevId: string = WpStore.listIdOf(this.langCode, this.articleTitle);
-    const prev: WpSavedList | null = prevId.length > 0 ? WpStore.getList(prevId) : null;
-    const picked: WpSavedList | null = WpStore.getList(listId);
-    await WpStore.saveToList(listId, this.langCode, this.articleTitle, this.articleDesc, thumb);
-    this.saved = true;
+    const list: WpSavedList | null = WpStore.getList(listId);
+    if (list === null) {
+      return;
+    }
+    const inList: boolean = WpStore.isInList(listId, this.langCode, this.articleTitle);
+    if (inList) {
+      await WpStore.removeFromList(listId, this.langCode, this.articleTitle);
+      if (WpAuth.signedIn()) {
+        WpWiki.removeEntry(list.name, this.langCode, this.articleTitle);
+      }
+    } else {
+      await WpStore.saveToList(listId, this.langCode, this.articleTitle, this.articleDesc, thumb);
+      if (WpAuth.signedIn()) {
+        WpWiki.pushEntry(list.name, this.langCode, this.articleTitle);
+      }
+    }
+    this.saved = WpStore.isSaved(this.langCode, this.articleTitle);
     this.savedRev = this.savedRev + 1;
-    this.closeSheet();
-    const listName: string = picked !== null ? picked.name : '';
+    this.pickerLists = WpStore.getLists();
+    this.pickedIds = WpStore.listIdsOf(this.langCode, this.articleTitle);
     this.getUIContext().getPromptAction().showToast({
-      message: listName.length > 0 ? ('已保存到「' + listName + '」') : '已保存到所选列表'
+      message: inList ? ('已从「' + list.name + '」移除') : ('已保存到「' + list.name + '」')
     });
-    // 登录状态下同步到账号：新列表里加一条，原列表（如果换过）里删掉
-    if (listName.length > 0) {
-      WpWiki.pushEntry(listName, this.langCode, this.articleTitle);
-    }
-    if (prev !== null && prev.id !== listId) {
-      WpWiki.removeEntry(prev.name, this.langCode, this.articleTitle);
-    }
   }
 
   @Builder
@@ -1517,16 +1500,14 @@ export struct WpArticlePage {
           .layoutWeight(1)
       }
       .width('100%')
-      .padding({ left: 20, right: 16, top: 14, bottom: 4 })
+      .padding({ left: 20, right: 56, top: 14, bottom: 4 })
       .alignItems(VerticalAlign.Center)
 
-      Text(this.pickerFromSave
-        ? '选一个列表保存；不选直接关掉，会保存到默认列表'
-        : '同一篇条目只会保留在一个列表中，移动后原列表自动移除')
+      Text('可同时加入多个列表；关闭面板不会改动保存状态')
         .fontSize(11)
         .fontColor(this.faintTextColor())
         .width('100%')
-        .padding({ left: 20, right: 20, bottom: 6 })
+        .padding({ left: 20, right: 56, bottom: 6 })
 
       List() {
         ForEach(this.pickerLists, (item: WpSavedList) => {
@@ -1546,19 +1527,36 @@ export struct WpArticlePage {
               .alignItems(HorizontalAlign.Start)
               .layoutWeight(1)
 
-              if (item.id === this.currentListId) {
-                Text('✓')
-                  .fontSize(15)
-                  .fontColor($r('app.color.wp_brand'))
+              Stack({ alignContent: Alignment.Center }) {
+                if (this.pickedIds.indexOf(item.id) >= 0) {
+                  Column()
+                    .width(22)
+                    .height(22)
+                    .borderRadius(11)
+                    .backgroundColor($r('app.color.wp_brand'))
+                  Text('✓')
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor($r('app.color.wp_on_brand'))
+                } else {
+                  Column()
+                    .width(22)
+                    .height(22)
+                    .borderRadius(11)
+                    .border({ width: 1.5, color: $r('sys.color.comp_divider') })
+                }
               }
+              .width(24)
+              .height(24)
             }
             .width('100%')
             .padding({ left: 20, right: 20, top: 12, bottom: 12 })
           }
           .onClick(() => {
-            this.moveToList(item.id);
+            this.toggleInList(item.id);
           })
-        }, (item: WpSavedList) => 'pl_' + item.id)
+        }, (item: WpSavedList) => 'pl_' + item.id + '_' +
+          (this.pickedIds.indexOf(item.id) >= 0 ? '1' : '0') + '_' + item.entries.length.toString())
       }
       .width('100%')
       .layoutWeight(1)
@@ -1580,14 +1578,14 @@ export struct WpArticlePage {
           .layoutWeight(1)
       }
       .width('100%')
-      .padding({ left: 20, right: 16, top: 14, bottom: 4 })
+      .padding({ left: 20, right: 56, top: 14, bottom: 4 })
       .alignItems(VerticalAlign.Center)
 
       Text('同一主题在不同语言中的版本')
         .fontSize(11)
         .fontColor(this.faintTextColor())
         .width('100%')
-        .padding({ left: 20, bottom: 6 })
+        .padding({ left: 20, right: 56, bottom: 6 })
 
       List() {
         ForEach(this.langLinks, (link: WpLangLink) => {
@@ -1734,9 +1732,6 @@ export struct WpArticlePage {
       this.openDrawer();
       return;
     }
-    if (kind !== 'lists') {
-      this.pickerFromSave = false;
-    }
     this.sheetKind = kind;
     this.showToc = kind === 'toc';
     this.showFont = kind === 'font';
@@ -1748,10 +1743,6 @@ export struct WpArticlePage {
 
   private closeSheet(): void {
     this.sheetOn = false;
-    // 列表面板被关掉：从「点保存」进来的还没选列表 → 存到默认列表
-    if (this.sheetKind === 'lists' || this.pickerFromSave) {
-      this.settleSavePicker();
-    }
   }
 
   // ── 目录抽屉（跟手）────────────────────────────────────────────
@@ -2268,7 +2259,7 @@ export struct WpArticlePage {
     .width('100%')
     .height(50)
     .padding({ left: 14, right: 6 })
-    .margin({ left: 16, right: 16, top: this.topInset + 56, bottom: 2 })
+    .margin({ top: this.topInset + 56, bottom: 2 })
     .borderRadius(14)
     .backgroundColor(this.surfaceColor())
     .border({ width: 1, color: this.hairlineColor() })
@@ -2300,7 +2291,11 @@ export struct WpArticlePage {
       Stack({ alignContent: Alignment.Bottom }) {
         Column() {
           if (this.showFind) {
-            this.findBar()
+            Column() {
+              this.findBar()
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16 })
           }
           if (this.loading) {
             Column({ space: 14 }) {
@@ -2354,7 +2349,8 @@ export struct WpArticlePage {
               title: this.displayTitle,
               desc: this.uiDesc(),
               findQuery: this.findQuery,
-              headerPad: this.showFind ? 112 : 56,
+              // 查找栏已在正文上方占位，正文不再重复留出顶部空间
+              headerPad: this.showFind ? 0 : 56,
               onLink: (href: string) => {
                   this.onInternalLink(href);
                 },

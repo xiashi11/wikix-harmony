@@ -18,6 +18,19 @@ class WpRevRow {
   }
 }
 
+/** 修订摘要来自 wikitext：去掉链接方括号、章节注释符与 HTML 标签，按当前变体显示 */
+function cleanRevComment(raw: string): string {
+  let s: string = raw;
+  for (let i = 0; i < 3; i++) {
+    s = s.replace(/\[\[(?:[^\]|]*\|)?([^\]]+)\]\]/g, '$1');
+  }
+  s = s.replace(/\/\*\s*([^*]*?)\s*\*\//g, '→ $1');
+  s = s.replace(/<[^>]+>/g, '');
+  s = s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+  s = s.replace(/\s+/g, ' ').trim();
+  return WpApi.display(s);
+}
+
 /**
  * 修订历史（对应官方 iOS 的 Article History / Android 的 View edit history）。
  * 列表是原生 List，数据来自 action=query&prop=revisions；
@@ -216,7 +229,7 @@ export struct WpRevisionsPage {
         .alignItems(VerticalAlign.Center)
 
         Text((item.rev.user ?? '') + ' · ' +
-          ((item.rev.comment ?? '').length > 0 ? item.rev.comment : '（无编辑摘要）'))
+          ((item.rev.comment ?? '').length > 0 ? cleanRevComment(item.rev.comment ?? '') : '（无编辑摘要）'))
           .fontSize(12)
           .lineHeight(17)
           .fontColor($r('sys.color.font_secondary'))
@@ -273,7 +286,6 @@ export struct WpRevisionsPage {
     .borderRadius(26)
     .backgroundColor($r('sys.color.comp_background_list_card'))
     .shadow({ radius: 18, color: 'rgba(0,0,0,0.10)', offsetY: 6 })
-    .margin({ left: 14, right: 14 })
   }
 
   build() {
@@ -338,7 +350,11 @@ export struct WpRevisionsPage {
         .padding({ left: 16, right: 16 })
 
         if (this.selA !== 0) {
-          this.actionBar()
+          Column() {
+            this.actionBar()
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14 })
         }
       }
       .width('100%')

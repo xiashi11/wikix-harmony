@@ -98,7 +98,7 @@ struct WpRecSaveDialog {
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .width('100%')
                 if (item.description.length > 0) {
-                  Text(item.description)
+                  Text(WpApi.display(item.description))
                     .fontSize(12)
                     .fontColor($r('sys.color.font_secondary'))
                     .maxLines(1)
@@ -546,7 +546,7 @@ export struct WpRecListPage {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
         if (e.description.length > 0) {
-          Text(e.description)
+          Text(WpApi.display(e.description))
             .fontSize(12)
             .fontColor($r('sys.color.font_secondary'))
             .maxLines(2)

@@ -1035,11 +1035,17 @@ export class WpStore {
   }
 
   static totalSaved(): number {
-    let total: number = 0;
+    const keys: string[] = [];
     for (let i = 0; i < WpStore.savedLists.length; i++) {
-      total += WpStore.savedLists[i].entries.length;
+      const entries: WpSavedEntry[] = WpStore.savedLists[i].entries;
+      for (let j = 0; j < entries.length; j++) {
+        const k: string = entries[j].lang + '|' + entries[j].title;
+        if (keys.indexOf(k) < 0) {
+          keys.push(k);
+        }
+      }
     }
-    return total;
+    return keys.length;
   }
 
   static isSaved(lang: string, title: string): boolean {
@@ -1113,25 +1119,29 @@ export class WpStore {
     await WpStore.persistLists();
   }
 
-  /** 归档到指定列表：先从其他列表移除，再放到目标列表首位 */
+  /** 加入指定列表；同一条目可同时属于多个列表 */
   static async saveToList(listId: string, lang: string, title: string,
     description: string, thumb: string): Promise<void> {
     const target: WpSavedList | null = WpStore.getList(listId);
     if (target === null) {
       return;
     }
-    let offlinePath: string = '';
-    for (let i = 0; i < WpStore.savedLists.length; i++) {
-      const entries: WpSavedEntry[] = WpStore.savedLists[i].entries;
-      const kept: WpSavedEntry[] = [];
-      for (let j = 0; j < entries.length; j++) {
-        if (entries[j].title === title && entries[j].lang === lang) {
-          offlinePath = entries[j].offlinePath;
-        } else {
-          kept.push(entries[j]);
+    for (let i = 0; i < target.entries.length; i++) {
+      if (target.entries[i].title === title && target.entries[i].lang === lang) {
+        return;
+      }
+    }
+    let offlinePath: string = WpStore.offlinePathOf(lang, title);
+    if (offlinePath.length === 0) {
+      for (let i = 0; i < WpStore.savedLists.length && offlinePath.length === 0; i++) {
+        const entries: WpSavedEntry[] = WpStore.savedLists[i].entries;
+        for (let j = 0; j < entries.length; j++) {
+          if (entries[j].title === title && entries[j].lang === lang && entries[j].offlinePath.length > 0) {
+            offlinePath = entries[j].offlinePath;
+            break;
+          }
         }
       }
-      WpStore.savedLists[i].entries = kept;
     }
     const entry: WpSavedEntry = {
       title: title,
@@ -1145,17 +1155,54 @@ export class WpStore {
     await WpStore.persistLists();
   }
 
-  /** 条目当前所在列表 id（未保存返回空串） */
-  static listIdOf(lang: string, title: string): string {
+  /** 条目所在的全部列表 id（未保存返回空数组） */
+  static listIdsOf(lang: string, title: string): string[] {
+    const ids: string[] = [];
     for (let i = 0; i < WpStore.savedLists.length; i++) {
       const entries: WpSavedEntry[] = WpStore.savedLists[i].entries;
       for (let j = 0; j < entries.length; j++) {
         if (entries[j].title === title && entries[j].lang === lang) {
-          return WpStore.savedLists[i].id;
+          ids.push(WpStore.savedLists[i].id);
+          break;
         }
       }
     }
-    return '';
+    return ids;
+  }
+
+  /** 条目当前所在列表 id（未保存返回空串） */
+  static listIdOf(lang: string, title: string): string {
+    const ids: string[] = WpStore.listIdsOf(lang, title);
+    return ids.length > 0 ? ids[0] : '';
+  }
+
+  static isInList(listId: string, lang: string, title: string): boolean {
+    const list: WpSavedList | null = WpStore.getList(listId);
+    if (list === null) {
+      return false;
+    }
+    for (let i = 0; i < list.entries.length; i++) {
+      if (list.entries[i].title === title && list.entries[i].lang === lang) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static async removeFromList(listId: string, lang: string, title: string): Promise<void> {
+    const list: WpSavedList | null = WpStore.getList(listId);
+    if (list === null) {
+      return;
+    }
+    const kept: WpSavedEntry[] = [];
+    for (let i = 0; i < list.entries.length; i++) {
+      const e: WpSavedEntry = list.entries[i];
+      if (!(e.title === title && e.lang === lang)) {
+        kept.push(e);
+      }
+    }
+    list.entries = kept;
+    await WpStore.persistLists();
   }
 
   static async removeEntry(lang: string, title: string): Promise<void> {

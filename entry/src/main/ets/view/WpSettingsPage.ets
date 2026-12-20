@@ -910,6 +910,11 @@ export struct WpSettingsPage {
             .height(this.exploreKeys.length * 64)
             .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
             .scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.None)
+            .nestedScroll({
+              scrollForward: NestedScrollMode.PARENT_FIRST,
+              scrollBackward: NestedScrollMode.PARENT_FIRST
+            })
             .borderRadius(18)
             .backgroundColor($r('sys.color.comp_background_list_card'))
             .onItemDragStart((event: ItemDragInfo, itemIndex: number) => {

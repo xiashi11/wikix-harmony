@@ -1,6 +1,6 @@
 import { WpNav } from '../common/WpNav';
 import { WpFormat } from '../common/WpNav';
-import { WpArticleParam } from '../model/WpModels';
+import { WpArticleParam, WpSavedList } from '../model/WpModels';
 import { WpStore } from '../model/WpStore';
 import { WpMotion, WpHaptic } from '../common/WpMotion';
 import { WpFont } from '../common/WpFont';
@@ -543,7 +543,15 @@ struct MainPage {
   private savedSummary(): string {
     const rev: number = this.savedRev;
     const total: number = rev >= 0 ? WpStore.totalSaved() : 0;
-    const lists: number = rev >= 0 ? WpStore.getLists().length : 0;
+    let lists: number = 0;
+    if (rev >= 0) {
+      const all: WpSavedList[] = WpStore.getLists();
+      for (let i = 0; i < all.length; i++) {
+        if (all[i].id !== 'default') {
+          lists++;
+        }
+      }
+    }
     return total.toString() + ' 个条目 · ' + lists.toString() + ' 个列表';
   }
 

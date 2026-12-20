@@ -354,17 +354,20 @@ export struct WpArticleBody {
     } else if (b.kind === 'quote') {
       // 引文竖线改用左边框：不再用 height('100%') 的占位块，
       // 否则引文为空时那条线会被撑到整个滚动内容的高度（一整屏空白 + 一根长蓝线）
-      Text() {
-        ForEach(b.segs, (s: WpSeg, i: number) => {
-          this.richSpan(s.text, this.bodySize(), this.subTextColor(), false, true, s.href,
-            'q_' + idx.toString() + '_' + i.toString())
-        }, (s: WpSeg, i: number) => 'q_' + idx + '_' + i + '_q' + this.findQuery.length.toString())
+      Column() {
+        Text() {
+          ForEach(b.segs, (s: WpSeg, i: number) => {
+            this.richSpan(s.text, this.bodySize(), this.subTextColor(), false, true, s.href,
+              'q_' + idx.toString() + '_' + i.toString())
+          }, (s: WpSeg, i: number) => 'q_' + idx + '_' + i + '_q' + this.findQuery.length.toString())
+        }
+        .width('100%')
+        .lineHeight(27 * this.fontScale)
+        .padding({ left: 12 })
+        .border({ width: { left: 3 }, color: this.linkColor() })
       }
       .width('100%')
-      .lineHeight(27 * this.fontScale)
-      .padding({ left: 12 })
-      .border({ width: { left: 3 }, color: this.linkColor() })
-      .margin({ left: 20, right: 20, top: 8, bottom: 8 })
+      .padding({ left: 20, right: 20, top: 8, bottom: 8 })
     } else if (b.kind === 'infobox' || b.kind === 'table') {
       Column() {
         Column({ space: 0 }) {

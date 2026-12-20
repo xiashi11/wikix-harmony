@@ -135,7 +135,7 @@ export struct WpTabsPage {
       .alignItems(VerticalAlign.Top)
 
       if (item.description.length > 0) {
-        Text(item.description)
+        Text(WpApi.display(item.description))
           .fontSize(11)
           .lineHeight(16)
           .fontColor($r('sys.color.font_secondary'))

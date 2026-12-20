@@ -417,7 +417,7 @@ export struct WpSearchTab {
               .borderRadius(8)
           }
           Column({ space: 2 }) {
-            this.richText(item.title, 15, false, 1)
+            this.richText(this.locText(item.title), 15, false, 1)
             if (item.description !== undefined && item.description.length > 0) {
               Text(this.locText(item.description))
                 .fontSize(12)
@@ -470,7 +470,7 @@ export struct WpSearchTab {
                   .backgroundColor($r('sys.color.comp_background_tertiary'))
               }
               Column({ space: 4 }) {
-                this.richText(item.title, 16, true, 1)
+                this.richText(this.locText(item.title), 16, true, 1)
                 if (item.description !== undefined && item.description.length > 0) {
                   this.richText(this.locText(item.description), 13, false, 2)
                 }

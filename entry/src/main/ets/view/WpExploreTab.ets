@@ -221,6 +221,64 @@ export struct WpExploreTab {
     return out;
   }
 
+  /** 解析 -{zh-hans:…;zh-tw:…}- 这类简繁转换标记，按当前中文变体取对应文本 */
+  private static pickVariant(inner: string, variant: string): string {
+    const values: Map<string, string> = new Map<string, string>();
+    let plain: string = '';
+    let first: string = '';
+    for (const raw of inner.split(';')) {
+      const part: string = raw.trim();
+      if (part.length === 0) {
+        continue;
+      }
+      const c1: number = part.indexOf(':');
+      const c2: number = part.indexOf('：');
+      const colon: number = c1 < 0 ? c2 : (c2 < 0 ? c1 : Math.min(c1, c2));
+      if (colon < 0) {
+        if (plain.length === 0) {
+          plain = part;
+        }
+        continue;
+      }
+      const code: string = part.substring(0, colon).trim().toLowerCase();
+      const val: string = part.substring(colon + 1).trim();
+      if (first.length === 0) {
+        first = val;
+      }
+      values.set(code, val);
+    }
+    const want: string[] = variant === 'zh-tw'
+      ? ['zh-tw', 'zh-hant', 'zh-hant-tw']
+      : ['zh-cn', 'zh-hans', 'zh-hans-cn', 'zh-sg', 'zh-my'];
+    for (const code of want) {
+      const hit: string | undefined = values.get(code);
+      if (hit !== undefined && hit.length > 0) {
+        return hit;
+      }
+    }
+    if (plain.length > 0) {
+      return plain;
+    }
+    return first.length > 0 ? first : inner;
+  }
+
+  private static resolveVariants(text: string, variant: string): string {
+    let out: string = text;
+    for (let k = 0; k < 8; k++) {
+      const start: number = out.indexOf('-{');
+      if (start < 0) {
+        break;
+      }
+      const end: number = out.indexOf('}-', start + 2);
+      if (end < 0) {
+        break;
+      }
+      const inner: string = out.substring(start + 2, end);
+      out = out.substring(0, start) + WpExploreTab.pickVariant(inner, variant) + out.substring(end + 2);
+    }
+    return out;
+  }
+
   /** 把 Template:Itn 的 wikitext 拆成一条条新闻：日期 + 正文 + 跳转条目 */
   private static parseItn(src: string): ExploreRow[] {
     const out: ExploreRow[] = [];
@@ -248,6 +306,10 @@ export struct WpExploreTab {
       text = text.replace(/\[\[([^\]]+)\]\]/g, '$1');
       text = text.replace(/'''/g, '').replace(/''/g, '');
       text = text.replace(/\[https?:[^\]]*\]/g, '');
+      text = WpExploreTab.resolveVariants(text, WpStore.variant);
+      if (WpStore.variant !== 'zh-tw') {
+        text = WpHz.toSimplified(text);
+      }
       text = text.replace(/\s+/g, ' ').trim();
       if (text.length === 0) {
         continue;

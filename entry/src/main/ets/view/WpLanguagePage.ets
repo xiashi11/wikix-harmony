@@ -140,8 +140,8 @@ export struct WpLanguagePage {
           .padding({ left: 14, right: 14 })
           .borderRadius(22)
           .backgroundColor($r('sys.color.comp_background_tertiary'))
-          .margin({ left: 16, right: 16, bottom: 8 })
         }
+        .padding({ left: 16, right: 16, bottom: 8 })
 
         ForEach(this.rows, (item: WpLangRow) => {
           ListItem() {

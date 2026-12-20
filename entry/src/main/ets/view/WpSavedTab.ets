@@ -832,7 +832,7 @@ export struct WpSavedTab {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
         if (entry.description.length > 0) {
-          Text(entry.description)
+          Text(WpApi.display(entry.description))
             .fontSize(13)
             .fontColor($r('sys.color.font_secondary'))
             .maxLines(2)
@@ -1032,17 +1032,20 @@ export struct WpSavedTab {
         .width('100%')
 
       if (this.searchOpen) {
-        Search({ value: $$this.kw, placeholder: this.viewTab === 'all' ? '搜索已保存的条目' : '搜索收藏' })
-          .width('100%')
-          .height(40)
-          .margin({ bottom: 10, top: 8, left: 16, right: 16 })
-          .backgroundColor($r('sys.color.comp_background_tertiary'))
-          .borderRadius(20)
-          .textFont({ size: 14 })
-          .placeholderColor($r('sys.color.font_tertiary'))
-          .onChange((value: string) => {
-            this.filter(value);
-          })
+        Row() {
+          Search({ value: $$this.kw, placeholder: this.viewTab === 'all' ? '搜索已保存的条目' : '搜索收藏' })
+            .width('100%')
+            .height(40)
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .borderRadius(20)
+            .textFont({ size: 14 })
+            .placeholderColor($r('sys.color.font_tertiary'))
+            .onChange((value: string) => {
+              this.filter(value);
+            })
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 8, bottom: 10 })
       }
 
       if (this.kw.trim().length > 0) {

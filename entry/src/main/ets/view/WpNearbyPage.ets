@@ -275,9 +275,17 @@ export struct WpNearbyPage {
           .height('100%')
           .padding({ left: 16, right: 16, top: 56 + this.topInset + 52 })
         } else if (this.items.length === 0) {
-          WpEmptyView({ emptyTitle: '没有找到附近条目', emptyHint: this.errorText })
+          Column() {
+            Column().width('100%').height(56 + this.topInset)
+            Column() {
+              WpEmptyView({ emptyTitle: '没有找到附近条目', emptyHint: this.errorText })
+            }
             .width('100%')
-            .height('100%')
+            .layoutWeight(1)
+            .justifyContent(FlexAlign.Center)
+          }
+          .width('100%')
+          .height('100%')
         } else {
           this.listPane()
         }

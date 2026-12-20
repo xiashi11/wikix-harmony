@@ -248,7 +248,7 @@ export struct WpSavedListPage {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       .width('100%')
-      .padding({ left: 20, right: 16, top: 12, bottom: 8 })
+      .padding({ left: 20, right: 56, top: 12, bottom: 8 })
 
       Text('重命名')
         .fontSize(15)
@@ -369,7 +369,7 @@ export struct WpSavedListPage {
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         if (entry.description.length > 0) {
-          Text(entry.description)
+          Text(WpApi.display(entry.description))
             .fontSize(13)
             .fontColor($r('sys.color.font_secondary'))
             .maxLines(1)
@@ -409,8 +409,15 @@ export struct WpSavedListPage {
       .textAlign(TextAlign.Center)
       .backgroundColor('#D9432F')
       .onClick(() => {
-        WpStore.removeEntry(entry.lang, entry.title).then(() => {
+        const p: WpListParam | null = this.param;
+        if (p === null) {
+          return;
+        }
+        WpStore.removeFromList(p.listId, entry.lang, entry.title).then(() => {
           this.refresh();
+          if (WpAuth.signedIn()) {
+            WpWiki.removeEntry(this.listName, entry.lang, entry.title);
+          }
         });
       })
   }
@@ -467,11 +474,21 @@ export struct WpSavedListPage {
       Stack({ alignContent: Alignment.Bottom }) {
         Column() {
           if (this.entries.length === 0) {
-            WpEmptyView({
-              emptyTitle: '这个列表还是空的',
-              emptyHint: '在条目页点击「保存」，即可加入阅读列表',
-              icon: 'bookmark'
-            })
+            Column() {
+              Column().width('100%').height(60 + this.topInset)
+              Column() {
+                WpEmptyView({
+                  emptyTitle: '这个列表还是空的',
+                  emptyHint: '在条目页点击「保存」，即可加入阅读列表',
+                  icon: 'bookmark'
+                })
+              }
+              .width('100%')
+              .layoutWeight(1)
+              .justifyContent(FlexAlign.Center)
+            }
+            .width('100%')
+            .height('100%')
           } else {
             List() {
               ListItem() {
