@@ -122,6 +122,8 @@ export struct WpArticlePage {
   @State pickerLists: WpSavedList[] = [];
   @State pickedIds: string[] = [];
   @State langLinks: WpLangLink[] = [];
+  /** 其他语言列表搜索：对齐官方 langlinks_filter_hint */
+  @State langQuery: string = '';
   /** 条目内查找 */
   @State showFind: boolean = false;
   @State findQuery: string = '';
@@ -634,6 +636,41 @@ export struct WpArticlePage {
     return '';
   }
 
+  /** 离线快照存的是原始正文片段：本地重新走一遍原生解析，视觉与在线逐像素一致 */
+  private applySavedSnapshot(lang: string, title: string, savedRaw: string): boolean {
+    if (savedRaw.length === 0 || !savedRaw.startsWith('{"')) {
+      return false;
+    }
+    try {
+      const snap = JSON.parse(savedRaw) as WpOfflineSnap;
+      this.displayTitle = snap.display === undefined || snap.display.length === 0 ? title : snap.display;
+      this.articleDesc = snap.desc === undefined ? this.articleDesc : snap.desc;
+      this.parsedBody = snap.body;
+      this.offlineReady = true;
+      this.tocSections = snap.sections === undefined ? [] : snap.sections;
+      this.renderHtml();
+      this.loading = false;
+      WpStore.addHistory(lang, title, this.articleDesc, '');
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  private showLegacyOffline(lang: string, title: string, offline: string): boolean {
+    if (offline.length === 0) {
+      return false;
+    }
+    this.offlineReady = true;
+    this.loading = false;
+    // 离线正文是自包含的 HTML：强制走 Web 容器，避免沿用上一篇的原生块把内容顶空
+    this.useNative = false;
+    this.nativeDoc = new WpWikiDoc();
+    this.putHtml(offline);
+    WpStore.addHistory(lang, title, this.articleDesc, '');
+    return true;
+  }
+
   private async loadContent(): Promise<void> {
     const lang: string = this.langCode;
     const title: string = this.articleTitle;
@@ -641,33 +678,14 @@ export struct WpArticlePage {
     this.partialBody = false;
     const savedPath: string = WpStore.offlinePathOf(lang, title);
     const savedRaw: string = savedPath.length > 0 ? WpStore.readHtml(savedPath) : '';
-    if (savedRaw.length > 0 && savedRaw.startsWith('{"')) {
-      // 离线快照存的是原始正文片段：本地重新走一遍原生解析，视觉与在线逐像素一致
-      try {
-        const snap = JSON.parse(savedRaw) as WpOfflineSnap;
-        this.displayTitle = snap.display === undefined || snap.display.length === 0 ? title : snap.display;
-        this.articleDesc = snap.desc === undefined ? this.articleDesc : snap.desc;
-        this.parsedBody = snap.body;
-        this.offlineReady = true;
-        this.tocSections = snap.sections === undefined ? [] : snap.sections;
-        this.renderHtml();
-        this.loading = false;
-        WpStore.addHistory(lang, title, this.articleDesc, '');
+    // 官方「优先使用离线内容」：开启时先看本地，关闭时先联网取最新
+    if (WpStore.preferOffline) {
+      if (this.applySavedSnapshot(lang, title, savedRaw)) {
         return;
-      } catch (err) {
-        // 快照损坏就往下走老路径
       }
-    }
-    const offline: string = this.findOfflineHtml(lang, title);
-    if (offline.length > 0) {
-      this.offlineReady = true;
-      this.loading = false;
-      // 离线正文是自包含的 HTML：强制走 Web 容器，避免沿用上一篇的原生块把内容顶空
-      this.useNative = false;
-      this.nativeDoc = new WpWikiDoc();
-      this.putHtml(offline);
-      WpStore.addHistory(lang, title, this.articleDesc, '');
-      return;
+      if (this.showLegacyOffline(lang, title, this.findOfflineHtml(lang, title))) {
+        return;
+      }
     }
     let parsed: WpParsePayload | null = await WpApi.parse(lang, title);
     // 正文接口偶发超时（尤其挂着代理时），静默退回摘要会让人以为条目就这么短，先自己补两次
@@ -680,6 +698,15 @@ export struct WpArticlePage {
       parsed = await WpApi.parse(lang, title);
     }
     if (parsed === null) {
+      // 联网失败仍自动回退到已保存的离线版本，不让离线条目白存
+      if (!WpStore.preferOffline) {
+        if (this.applySavedSnapshot(lang, title, savedRaw)) {
+          return;
+        }
+        if (this.showLegacyOffline(lang, title, this.findOfflineHtml(lang, title))) {
+          return;
+        }
+      }
       const summary: WpSummary | null = await WpApi.summary(lang, title);
       if (summary === null) {
         this.loading = false;
@@ -1215,6 +1242,7 @@ export struct WpArticlePage {
       }
       if (this.langLinks.length > 0) {
         this.menuItem('其他语言（' + this.langLinks.length.toString() + '）', () => {
+          this.langQuery = '';
           this.openSheet('langs');
         })
       }
@@ -1567,6 +1595,24 @@ export struct WpArticlePage {
     .justifyContent(FlexAlign.Start)
   }
 
+  /** 其他语言按语言名、本地名称或条目译名过滤 */
+  private visibleLangLinks(): WpLangLink[] {
+    const q: string = this.langQuery.trim().toLowerCase();
+    if (q.length === 0) {
+      return this.langLinks;
+    }
+    const out: WpLangLink[] = [];
+    for (let i = 0; i < this.langLinks.length; i++) {
+      const link: WpLangLink = this.langLinks[i];
+      const hay: string = ((link.autonym === undefined ? '' : link.autonym) + ' ' +
+        link.title + ' ' + link.lang).toLowerCase();
+      if (hay.indexOf(q) >= 0) {
+        out.push(link);
+      }
+    }
+    return out;
+  }
+
   @Builder
   langSheet() {
     Column() {
@@ -1581,14 +1627,43 @@ export struct WpArticlePage {
       .padding({ left: 20, right: 56, top: 14, bottom: 4 })
       .alignItems(VerticalAlign.Center)
 
-      Text('同一主题在不同语言中的版本')
+      Text('同一主题在不同语言中的版本 · ' + this.langLinks.length.toString())
         .fontSize(11)
         .fontColor(this.faintTextColor())
         .width('100%')
         .padding({ left: 20, right: 56, bottom: 6 })
 
+      Search({ value: this.langQuery, placeholder: '搜索语言' })
+        .width('100%')
+        .height(38)
+        .margin({ bottom: 6 })
+        .backgroundColor(this.dark ? $r('sys.color.comp_background_tertiary') : $r('sys.color.comp_background_tertiary'))
+        .borderRadius(19)
+        .textFont({ size: 13 })
+        .fontColor(this.textColor())
+        .placeholderColor(this.faintTextColor())
+        .onChange((value: string) => {
+          this.langQuery = value;
+        })
+
+      if (this.visibleLangLinks().length === 0) {
+        Column({ space: 8 }) {
+          Text('没有找到匹配的语言')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.textColor())
+          Text('换个关键词试试')
+            .fontSize(12)
+            .fontColor(this.subTextColor())
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+        .padding({ bottom: 40 })
+      }
+
       List() {
-        ForEach(this.langLinks, (link: WpLangLink) => {
+        ForEach(this.visibleLangLinks(), (link: WpLangLink) => {
           ListItem() {
             Row({ space: 10 }) {
               Column({ space: 2 }) {

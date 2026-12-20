@@ -87,6 +87,10 @@ export class WpStore {
   static onboarded: boolean = false;
   /** 夜间图片调暗 */
   static imageDim: boolean = false;
+  /** 源码编辑器等宽字体（对齐官方 Editing → Use monospace font） */
+  static editorMono: boolean = false;
+  /** 已保存离线的条目优先读本地快照，否则联网取最新并在失败时回退离线 */
+  static preferOffline: boolean = false;
   /** 探索页分区顺序与隐藏项（csv，键见 WpExploreTab） */
   static exploreOrder: string = 'featured,news,onthisday,picture,mostread';
   static exploreHidden: string = '';
@@ -118,6 +122,8 @@ export class WpStore {
       WpStore.proxyPort = await WpStore.readNumber('proxyPort', 7897);
       WpStore.onboarded = await WpStore.readBoolean('onboarded', false);
       WpStore.imageDim = await WpStore.readBoolean('imageDim', false);
+      WpStore.editorMono = await WpStore.readBoolean('editorMono', false);
+      WpStore.preferOffline = await WpStore.readBoolean('preferOffline', false);
       WpStore.exploreOrder = await WpStore.readString('exploreOrder', 'featured,news,onthisday,picture,mostread');
       WpStore.exploreHidden = await WpStore.readString('exploreHidden', '');
       const listsRaw: string = await WpStore.readString('savedLists', '[]');
@@ -1467,6 +1473,26 @@ export class WpStore {
       await WpStore.prefs.flush();
     }
     AppStorage.setOrCreate('wpImageDim', on);
+  }
+
+  /** 源码编辑器等宽字体 */
+  static async setEditorMono(on: boolean): Promise<void> {
+    WpStore.editorMono = on;
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put('editorMono', on);
+      await WpStore.prefs.flush();
+    }
+    AppStorage.setOrCreate('wpEditorMono', on);
+  }
+
+  /** 优先使用离线内容 */
+  static async setPreferOffline(on: boolean): Promise<void> {
+    WpStore.preferOffline = on;
+    if (WpStore.prefs !== null) {
+      await WpStore.prefs.put('preferOffline', on);
+      await WpStore.prefs.flush();
+    }
+    AppStorage.setOrCreate('wpPreferOffline', on);
   }
 
   /** 探索页分区顺序（csv）：用户在设置里调序后，首页按这个顺序排 */

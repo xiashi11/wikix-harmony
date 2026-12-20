@@ -121,6 +121,7 @@ export struct WpEditPage {
   @State findQuery: string = '';
   @State findReplace: string = '';
   @State findMsg: string = '';
+  @StorageProp('wpEditorMono') editorMono: boolean = false;
   /** 进入编辑时读到的版本号，保存时作为 baserevid 检测冲突 */
   private baseRevid: number = 0;
   /** 光标/选区位置，工具条按它插入标记 */
@@ -2867,6 +2868,7 @@ export struct WpEditPage {
               .layoutWeight(1)
               .width('100%')
               .fontSize(13)
+              .fontFamily(this.editorMono ? 'monospace' : 'HarmonyOS Sans')
               .fontColor($r('sys.color.font_primary'))
               .backgroundColor($r('sys.color.comp_background_tertiary'))
               .borderRadius(14)

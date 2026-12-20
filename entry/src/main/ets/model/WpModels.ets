@@ -154,6 +154,8 @@ export interface WpRevision {
   /** 小编辑：formatversion=2 下是布尔 true，不是小编辑时字段不出现 */
   minor?: boolean;
   anon?: boolean;
+  /** 机器人编辑：rvprop=flags 返回 bot=true */
+  bot?: boolean;
 }
 
 export interface WpRevisionPage {

@@ -200,6 +200,8 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate('wpFontScale', WpStore.fontScale);
       AppStorage.setOrCreate('wpShowImages', WpStore.showImages);
       AppStorage.setOrCreate('wpImageDim', WpStore.imageDim);
+      AppStorage.setOrCreate('wpEditorMono', WpStore.editorMono);
+      AppStorage.setOrCreate('wpPreferOffline', WpStore.preferOffline);
       AppStorage.setOrCreate('wpExploreOrder', WpStore.exploreOrder);
       AppStorage.setOrCreate('wpExploreHidden', WpStore.exploreHidden);
       AppStorage.setOrCreate('wpMotionPreset', WpStore.motionPreset);

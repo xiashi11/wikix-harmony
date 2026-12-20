@@ -1,4 +1,5 @@
 import { uiMaterial } from '@kit.ArkUI';
+import { common } from '@kit.AbilityKit';
 import { WpNav } from '../common/WpNav';
 import { WpBackButton } from '../common/WpIcon';
 import { wpImmersiveMaterial } from '../common/WpGlass';
@@ -48,6 +49,18 @@ export struct WpAboutPage {
     .padding({ top: 16, bottom: 16 })
   }
 
+  /** 官方 About 有 Send app feedback，这里打开项目 Issue 页 */
+  private openFeedback(): void {
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      ctx.startAbility({
+        action: 'ohos.want.action.viewData',
+        uri: 'https://github.com/xiashi11/wikix-harmony/issues'
+      });
+    } catch (err) {
+    }
+  }
+
   build() {
     NavDestination() {
       Column() {
@@ -89,7 +102,34 @@ export struct WpAboutPage {
               '维基百科的条目内容由全球志愿者共同撰写，采用 CC BY-SA 4.0 许可协议发布；文本可在署名相同方式共享的前提下自由使用。')
             Divider().color($r('sys.color.comp_divider'))
             this.paragraph('数据来源',
-              '条目正文、每日推荐、图片与搜索均由 wikipedia.org 官方 MediaWiki API 实时提供，本应用不缓存或修改条目内容。')
+              '条目正文、每日推荐、图片与搜索均由 wikipedia.org 官方 MediaWiki API 提供；离线内容只保存在本机，编辑与讨论直接提交至维基百科。')
+
+            Divider().color($r('sys.color.comp_divider'))
+            Row() {
+              Column({ space: 4 }) {
+                Text('反馈与源码')
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('sys.color.font_primary'))
+                Text('问题反馈与源码托管在 GitHub')
+                  .fontSize(12)
+                  .fontColor($r('sys.color.font_secondary'))
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+              Text('打开')
+                .fontSize(13)
+                .fontColor($r('app.color.wp_brand'))
+                .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                .borderRadius(18)
+                .backgroundColor($r('sys.color.comp_background_tertiary'))
+                .onClick(() => {
+                  this.openFeedback();
+                })
+            }
+            .width('100%')
+            .padding({ top: 16, bottom: 16 })
+            .alignItems(VerticalAlign.Center)
 
             Text('© 2026 Wikipedia HarmonyOS Port')
               .fontSize(11)

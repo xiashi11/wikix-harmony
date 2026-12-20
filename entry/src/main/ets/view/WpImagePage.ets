@@ -3,8 +3,10 @@ import { WpHttp } from '../common/WpHttp';
 import { WpMotion } from '../common/WpMotion';
 import { WpIcon } from '../common/WpIcon';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
-import { fileIo } from '@kit.CoreFileKit';
+import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
+import { systemShare } from '@kit.ShareKit';
+import { uniformTypeDescriptor as utd } from '@kit.ArkData';
 
 @Component
 export struct WpImagePage {
@@ -15,6 +17,7 @@ export struct WpImagePage {
   @State captionText: string = '';
   @State imageUrl: string = '';
   @State saving: boolean = false;
+  @State sharing: boolean = false;
   @State appearT: number = 0;
   @State gallery: string[] = [];
   @State current: number = 0;
@@ -93,6 +96,60 @@ export struct WpImagePage {
         }
       }
     }
+  }
+
+  /** 系统分享当前图片：优先把原图落盘后按图片分享，下载失败退化为分享图片链接 */
+  private async shareImage(): Promise<void> {
+    if (this.sharing || this.imageUrl.length === 0) {
+      return;
+    }
+    this.sharing = true;
+    const prompt = this.getUIContext().getPromptAction();
+    try {
+      const buffer: ArrayBuffer | null = await WpHttp.getBuffer(this.imageUrl);
+      if (buffer === null) {
+        this.shareText();
+        return;
+      }
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const filePath: string = ctx.cacheDir + '/wikix_share_' + Date.now().toString() + '.' + this.extName();
+      const file = fileIo.openSync(filePath, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE);
+      fileIo.writeSync(file.fd, buffer);
+      fileIo.closeSync(file);
+      const data: systemShare.SharedData = new systemShare.SharedData({
+        utd: utd.UniformDataType.IMAGE,
+        uri: fileUri.getUriFromPath(filePath),
+        title: '维基共享资源图片',
+        description: this.captionText.length > 0 ? this.captionText : this.imageUrl
+      });
+      const controller: systemShare.ShareController = new systemShare.ShareController(data);
+      controller.show(ctx, {
+        previewMode: systemShare.SharePreviewMode.DETAIL,
+        selectionMode: systemShare.SelectionMode.SINGLE
+      });
+    } catch (err) {
+      try {
+        this.shareText();
+      } catch (e) {
+        prompt.showToast({ message: '分享失败，请稍后重试' });
+      }
+    } finally {
+      this.sharing = false;
+    }
+  }
+
+  private shareText(): void {
+    const cap: string = this.captionText.length > 0 ? this.captionText + '\n' : '';
+    const data: systemShare.SharedData = new systemShare.SharedData({
+      utd: utd.UniformDataType.PLAIN_TEXT,
+      content: cap + this.imageUrl + '\n（来自维基共享资源）'
+    });
+    const controller: systemShare.ShareController = new systemShare.ShareController(data);
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    controller.show(ctx, {
+      previewMode: systemShare.SharePreviewMode.DETAIL,
+      selectionMode: systemShare.SelectionMode.SINGLE
+    });
   }
 
   build() {
@@ -182,6 +239,19 @@ export struct WpImagePage {
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
+
+            Stack({ alignContent: Alignment.Center }) {
+              WpIcon({ iconName: 'share', iconSize: 18, iconColor: Color.White })
+            }
+            .width(44)
+            .height(44)
+            .borderRadius(22)
+            .backgroundColor('#33FFFFFF')
+            .accessibilityText('分享图片')
+            .accessibilityLevel('yes')
+            .onClick(() => {
+              this.shareImage();
+            })
 
             SaveButton({
               icon: SaveIconStyle.FULL_FILLED,

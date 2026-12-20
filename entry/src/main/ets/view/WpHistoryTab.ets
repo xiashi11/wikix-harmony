@@ -27,6 +27,8 @@ export struct WpHistoryTab {
   @State groups: WpHistoryGroup[] = [];
   @State total: number = 0;
   @State recentRows: WpHistoryEntry[] = [];
+  /** 浏览记录关键词筛选（对齐官方历史页筛选） */
+  @State histQuery: string = '';
   /** 洞察卡：本周 / 今日 / 常读语言 */
   @State weekCount: number = 0;
   @State todayCount: number = 0;
@@ -67,23 +69,37 @@ export struct WpHistoryTab {
     this.refresh();
   }
 
-  private refresh(): void {
+  /** 按日期分组；有筛选词时按标题或摘要过滤，不改动上方统计 */
+  private rebuildGroups(): void {
     const all: WpHistoryEntry[] = WpStore.getHistory();
-    this.total = all.length;
+    const q: string = this.histQuery.trim().toLowerCase();
     const groups: WpHistoryGroup[] = [];
     let currentLabel: string = '';
     let currentGroup: WpHistoryGroup | null = null;
     for (let i = 0; i < all.length; i++) {
-      const label: string = WpFormat.dayLabel(all[i].viewedAt);
+      const e: WpHistoryEntry = all[i];
+      if (q.length > 0) {
+        const hay: string = (WpApi.display(e.title) + ' ' + e.description + ' ' + e.lang).toLowerCase();
+        if (hay.indexOf(q) < 0) {
+          continue;
+        }
+      }
+      const label: string = WpFormat.dayLabel(e.viewedAt);
       if (label !== currentLabel || currentGroup === null) {
         currentGroup = new WpHistoryGroup();
         currentGroup.label = label;
         groups.push(currentGroup);
         currentLabel = label;
       }
-      currentGroup.items.push(all[i]);
+      currentGroup.items.push(e);
     }
     this.groups = groups;
+  }
+
+  private refresh(): void {
+    const all: WpHistoryEntry[] = WpStore.getHistory();
+    this.total = all.length;
+    this.rebuildGroups();
     this.recentRows = all.slice(0, 6);
 
     // 洞察卡：本周 / 今日 / 常读语言，都从本机历史里算，不再发请求
@@ -708,6 +724,50 @@ export struct WpHistoryTab {
             .width('100%')
           }
 
+          if (this.total > 0) {
+            ListItem() {
+              Search({ value: this.histQuery, placeholder: '筛选浏览记录' })
+                .width('100%')
+                .height(38)
+                .backgroundColor($r('sys.color.comp_background_tertiary'))
+                .borderRadius(19)
+                .textFont({ size: 13 })
+                .placeholderColor($r('sys.color.font_tertiary'))
+                .onChange((value: string) => {
+                  this.histQuery = value;
+                  this.rebuildGroups();
+                })
+            }
+            .padding({ top: 2, bottom: 8 })
+          }
+
+          if (this.total > 0 && this.groups.length === 0) {
+            ListItem() {
+              Column({ space: 10 }) {
+                Text('没有匹配的浏览记录')
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('sys.color.font_primary'))
+                Text('换个关键词或清除筛选')
+                  .fontSize(12)
+                  .fontColor($r('sys.color.font_secondary'))
+                Text('清除筛选')
+                  .fontSize(13)
+                  .fontColor($r('app.color.wp_brand'))
+                  .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                  .borderRadius(16)
+                  .backgroundColor($r('sys.color.comp_background_tertiary'))
+                  .onClick(() => {
+                    this.histQuery = '';
+                    this.rebuildGroups();
+                  })
+              }
+              .width('100%')
+              .padding({ top: 26, bottom: 20 })
+              .alignItems(HorizontalAlign.Center)
+            }
+          }
+
           ForEach(this.groups, (group: WpHistoryGroup) => {
             ListItemGroup({ header: this.groupHeader(group.label) }) {
               ForEach(group.items, (item: WpHistoryEntry) => {
@@ -745,7 +805,8 @@ export struct WpHistoryTab {
               }, (item: WpHistoryEntry) => 'h_' + item.lang + item.title + item.viewedAt.toString())
             }
           }, (group: WpHistoryGroup) => 'g_' + group.label + '_' + group.items.length.toString() + '_' +
-            (group.items.length > 0 ? group.items[0].viewedAt.toString() : '0'))
+            (group.items.length > 0 ? group.items[0].viewedAt.toString() : '0') + '_' +
+            this.histQuery.length.toString())
         }
         .layoutWeight(1)
         .width('100%')

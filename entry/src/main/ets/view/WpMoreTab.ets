@@ -254,7 +254,7 @@ export struct WpMoreTab {
           .backgroundColor($r('sys.color.comp_background_list_card'))
           .clip(true)
 
-          Text('维基百科内容由全球志愿者共同撰写，\n本应用仅作为阅读客户端，不存储任何条目内容。')
+          Text('维基百科内容由全球志愿者共同撰写，采用 CC BY-SA 4.0 许可协议。\n登录后可同步阅读列表、参与编辑与讨论。')
             .fontSize(11)
             .lineHeight(18)
             .fontColor($r('sys.color.font_secondary'))

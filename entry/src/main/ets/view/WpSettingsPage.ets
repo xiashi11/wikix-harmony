@@ -230,6 +230,8 @@ export struct WpSettingsPage {
   @StorageLink('wpHandOn') handOn: boolean = true;
   @StorageLink('wpWifiOnly') wifiOnly: boolean = false;
   @StorageLink('wpImageDim') imageDim: boolean = false;
+  @StorageLink('wpEditorMono') editorMono: boolean = false;
+  @StorageLink('wpPreferOffline') preferOffline: boolean = false;
   /** 探索页分区编辑的本地副本：改完即持久化，首页监听同一条 AppStorage */
   @State exploreKeys: string[] = [];
   @State exploreOff: string[] = [];
@@ -326,6 +328,28 @@ export struct WpSettingsPage {
     }
     this.exploreOff = off;
     WpStore.setExploreHidden(off.join(','));
+  }
+
+  private setAllExplore(on: boolean): void {
+    const off: string[] = [];
+    if (!on) {
+      for (const k of this.exploreKeys) {
+        off.push(k);
+      }
+    }
+    this.exploreOff = off;
+    WpStore.setExploreHidden(off.join(','));
+    WpHaptic.tap();
+  }
+
+  /** 官方 Explore 自定义菜单的 Restore default view：恢复默认顺序并全部显示 */
+  private resetExplore(): void {
+    const defaults: string[] = ['featured', 'news', 'onthisday', 'picture', 'mostread'];
+    this.exploreKeys = defaults;
+    this.exploreOff = [];
+    WpStore.setExploreOrder(defaults.join(','));
+    WpStore.setExploreHidden('');
+    WpHaptic.tap();
   }
 
   private moveExplore(key: string, step: number): void {
@@ -862,6 +886,58 @@ export struct WpSettingsPage {
               .width('100%')
               .padding(16)
               .alignItems(VerticalAlign.Center)
+
+              Divider().color($r('sys.color.comp_divider'))
+
+              Row() {
+                Column({ space: 3 }) {
+                  Text('优先使用离线内容')
+                    .fontSize(16)
+                    .fontColor($r('sys.color.font_primary'))
+                  Text('已保存离线的条目优先显示本地版本；关闭后联网获取最新内容，失败时仍自动回退离线')
+                    .fontSize(12)
+                    .fontColor($r('sys.color.font_secondary'))
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.preferOffline })
+                  .selectedColor($r('app.color.wp_brand'))
+                  .onChange((isOn: boolean) => {
+                    WpStore.setPreferOffline(isOn);
+                    WpHaptic.tap();
+                  })
+              }
+              .width('100%')
+              .padding(16)
+              .alignItems(VerticalAlign.Center)
+            }
+            .width('100%')
+            .borderRadius(18)
+            .backgroundColor($r('sys.color.comp_background_list_card'))
+
+            this.sectionTitle('编辑')
+            Column() {
+              Row() {
+                Column({ space: 3 }) {
+                  Text('等宽字体')
+                    .fontSize(16)
+                    .fontColor($r('sys.color.font_primary'))
+                  Text('源码编辑时使用等宽字体，便于对齐模板、表格与缩进')
+                    .fontSize(12)
+                    .fontColor($r('sys.color.font_secondary'))
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.editorMono })
+                  .selectedColor($r('app.color.wp_brand'))
+                  .onChange((isOn: boolean) => {
+                    WpStore.setEditorMono(isOn);
+                    WpHaptic.tap();
+                  })
+              }
+              .width('100%')
+              .padding(16)
+              .alignItems(VerticalAlign.Center)
             }
             .width('100%')
             .borderRadius(18)
@@ -930,6 +1006,39 @@ export struct WpSettingsPage {
               }
               this.moveExploreTo(from, insertIndex);
             })
+
+            Row({ space: 8 }) {
+              Text('全部显示')
+                .fontSize(13)
+                .fontColor($r('app.color.wp_brand'))
+                .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                .borderRadius(18)
+                .backgroundColor($r('sys.color.comp_background_list_card'))
+                .onClick(() => {
+                  this.setAllExplore(true);
+                })
+              Text('全部隐藏')
+                .fontSize(13)
+                .fontColor($r('sys.color.font_primary'))
+                .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                .borderRadius(18)
+                .backgroundColor($r('sys.color.comp_background_list_card'))
+                .onClick(() => {
+                  this.setAllExplore(false);
+                })
+              Text('恢复默认')
+                .fontSize(13)
+                .fontColor($r('sys.color.font_primary'))
+                .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                .borderRadius(18)
+                .backgroundColor($r('sys.color.comp_background_list_card'))
+                .onClick(() => {
+                  this.resetExplore();
+                })
+            }
+            .width('100%')
+            .margin({ top: 10 })
+            .alignItems(VerticalAlign.Center)
 
             this.sectionTitle('通知')
             Column() {
