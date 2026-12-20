@@ -1039,7 +1039,7 @@ export struct WpEditPage {
     const sp: string[] = this.splitHead(b.raw);
     const head: string = sp[0];
     const body: string = sp[1].trim();
-    const name: string = before === "\'\'\'" ? '加粗' : '斜体';
+    const name: string = before === "\'\'\'" ? '加粗' : before === '<mark>' ? '高亮' : '斜体';
     if (body.length === 0) {
       this.msg = '这段只有模板，没有可' + name + '的正文';
       this.blocks = this.blocks.slice();
@@ -1154,7 +1154,7 @@ export struct WpEditPage {
 
   @Builder
   toolChip(cmd: string) {
-    Text(cmd === 'bold' ? '粗体' : cmd === 'italic' ? '斜体' : cmd === 'link' ? '内链' :
+    Text(cmd === 'bold' ? '粗体' : cmd === 'italic' ? '斜体' : cmd === 'highlight' ? '高亮' : cmd === 'link' ? '内链' :
       cmd === 'ext' ? '外链' : cmd === 'ref' ? '引用' : cmd === 'h2' ? '二级标题' :
       cmd === 'list' ? '列表' : cmd === 'find' ? '查找' : cmd === 'template' ? '模板' : cmd === 'media' ? '图片' : '签名')
       .fontSize(13)
@@ -1204,6 +1204,10 @@ export struct WpEditPage {
         this.visualInline("\'\'", "\'\'");
         return;
       }
+      if (cmd === 'highlight') {
+        this.inlineMark('<mark>', '</mark>');
+        return;
+      }
       if (cmd === 'link') {
         this.linkOpen = true;
         this.linkTarget = '';
@@ -1238,6 +1242,8 @@ export struct WpEditPage {
       this.wrap('\'\'\'', '\'\'\'', '粗体文字');
     } else if (cmd === 'italic') {
       this.wrap('\'\'', '\'\'', '斜体文字');
+    } else if (cmd === 'highlight') {
+      this.wrap('<mark>', '</mark>', '高亮文本');
     } else if (cmd === 'link') {
       this.wrap('[[', ']]', '条目名');
     } else if (cmd === 'ext') {
@@ -1259,6 +1265,7 @@ export struct WpEditPage {
       Row({ space: 6 }) {
         this.toolChip('bold')
         this.toolChip('italic')
+        this.toolChip('highlight')
         this.toolChip('link')
         this.toolChip('ext')
         this.toolChip('ref')
@@ -1395,14 +1402,14 @@ export struct WpEditPage {
                   .width('100%')
               }
               if (WpEditPage.plainOf(b.raw).trim() !== b.raw.trim()) {
-                Text('这段原文带链接/加粗：选中几个字点 B / I 只改这几个字；整段改文字会变纯文本，要保留原有格式点「切源码」')
+                Text('这段原文带链接/加粗：选中几个字点 B / I / 高亮 只改这几个字；整段改文字会变纯文本，要保留原有格式点「切源码」')
                   .fontSize(11)
                   .lineHeight(16)
                   .fontColor($r('sys.color.font_secondary'))
                   .width('100%')
               }
               if (this.selLen > 0) {
-                Text('已选中 ' + this.selLen.toString() + ' 个字：点 B / I / 链接 只改这一段选中文字')
+                Text('已选中 ' + this.selLen.toString() + ' 个字：点 B / I / 高亮 / 链接 只改这一段选中文字')
                   .fontSize(11)
                   .lineHeight(16)
                   .fontColor($r('app.color.wp_brand'))
@@ -1415,6 +1422,9 @@ export struct WpEditPage {
                   })
                   this.miniChip('I', () => {
                     this.inlineMark("\'\'", "\'\'");
+                  })
+                  this.miniChip('高亮', () => {
+                    this.inlineMark('<mark>', '</mark>');
                   })
                   this.miniChip('链接', () => {
                     this.linkOpen = !this.linkOpen;
@@ -2896,16 +2906,13 @@ export struct WpEditPage {
           }
 
           Column() {
-            Row({ space: 5 }) {
+            Row({ space: 4 }) {
               Column()
                 .width(32)
                 .height(4)
                 .borderRadius(2)
                 .backgroundColor($r('sys.color.font_tertiary'))
                 .opacity(0.55)
-              Text(this.panelCollapsed ? '上滑展开编辑摘要与保存' : '下滑收起')
-                .fontSize(11)
-                .fontColor($r('sys.color.font_secondary'))
               WpIcon({
                 iconName: this.panelCollapsed ? 'chevronUp' : 'chevronDown',
                 iconSize: 12,
