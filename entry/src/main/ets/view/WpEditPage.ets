@@ -64,6 +64,8 @@ export struct WpEditPage {
   @State loading: boolean = true;
   @State text: string = '';
   @State summary: string = '';
+  /** 底部摘要/保存面板是否收起，避免源码编辑时占屏 */
+  @State panelCollapsed: boolean = false;
   @State busy: boolean = false;
   @State msg: string = '';
   @State previewOn: boolean = false;
@@ -260,6 +262,16 @@ export struct WpEditPage {
       prefix = this.summary.substring(0, end + 3);
     }
     this.summary = prefix + text;
+  }
+
+  private setPanelCollapsed(collapsed: boolean): void {
+    if (this.panelCollapsed === collapsed) {
+      return;
+    }
+    this.getUIContext().animateTo({ duration: 240, curve: Curve.EaseOut }, () => {
+      this.panelCollapsed = collapsed;
+    });
+    WpHaptic.tap();
   }
 
   /** 图片验证码地址（优先用服务端给的 url，没有就按 FancyCaptcha 规则拼） */
@@ -2883,8 +2895,34 @@ export struct WpEditPage {
               })
           }
 
-          TextInput({ placeholder: '编辑摘要（必填）', text: this.summary })
-            .height(42)
+          Column() {
+            Row({ space: 5 }) {
+              Column()
+                .width(32)
+                .height(4)
+                .borderRadius(2)
+                .backgroundColor($r('sys.color.font_tertiary'))
+                .opacity(0.55)
+              Text(this.panelCollapsed ? '上滑展开编辑摘要与保存' : '下滑收起')
+                .fontSize(11)
+                .fontColor($r('sys.color.font_secondary'))
+              WpIcon({
+                iconName: this.panelCollapsed ? 'chevronUp' : 'chevronDown',
+                iconSize: 12,
+                iconColor: $r('sys.color.font_tertiary')
+              })
+            }
+            .width('100%')
+            .height(28)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.setPanelCollapsed(!this.panelCollapsed);
+            })
+
+            if (!this.panelCollapsed) {
+              TextInput({ placeholder: '编辑摘要（必填）', text: this.summary })
+                .height(42)
             .fontSize(14)
             .borderRadius(12)
             .backgroundColor($r('sys.color.comp_background_tertiary'))
@@ -2993,7 +3031,21 @@ export struct WpEditPage {
               })
           }
           .width('100%')
-          .margin({ top: 12, bottom: this.bottomInset + 14 })
+          .margin({ top: 12, bottom: 12 })
+            }
+          }
+          .width('100%')
+          .padding({ bottom: this.panelCollapsed ? this.bottomInset + 6 : this.bottomInset + 2 })
+          .gesture(
+            PanGesture({ direction: PanDirection.Vertical, distance: 12 })
+              .onActionEnd((event: GestureEvent) => {
+                if (event.offsetY > 16) {
+                  this.setPanelCollapsed(true);
+                } else if (event.offsetY < -16) {
+                  this.setPanelCollapsed(false);
+                }
+              })
+          )
         }
       }
       .width('100%')
