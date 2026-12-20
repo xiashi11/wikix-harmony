@@ -22,12 +22,143 @@ export class WpWatchResult {
   error: string = '';
 }
 
-/** 编辑前读到的原文与版本号：保存时带 basetimestamp 才能发现编辑冲突 */
+/** 编辑前读到的原文、版本号、编辑提示与权限：保存时带 baserevid 才能发现编辑冲突 */
 export class WpEditSource {
   text: string = '';
   revid: number = 0;
   error: string = '';
+  editNotices: string[] = [];
+  canMinor: boolean = false;
+  watchDefault: boolean = false;
+  editingAllowed: boolean = true;
+  blockedReason: string = '';
 }
+
+/** 一次编辑提交的附加选项 */
+export class WpEditSaveOpts {
+  minor: boolean = false;
+  watchPage: boolean = false;
+  baseRevid: number = 0;
+  tags: string = '';
+  captchaId: string = '';
+  captchaWord: string = '';
+}
+
+/** 编辑提交结果：成功 / 错误 / 需要验证码 */
+export class WpEditResult {
+  success: boolean = false;
+  error: string = '';
+  captchaType: string = '';
+  captchaId: string = '';
+  captchaKey: string = '';
+  captchaUrl: string = '';
+}
+
+interface EditRevSlot { content?: string | null; }
+interface EditRevSlots { main?: EditRevSlot | null; }
+interface EditRevision { revid?: number | null; slots?: EditRevSlots | null; }
+interface EditActionItem { code?: string | null; text?: string | null; }
+interface EditPageInfo {
+  title?: string | null;
+  revid?: number | null;
+  revisions?: EditRevision[] | null;
+  watched?: boolean | null;
+  actions?: Record<string, EditActionItem[]> | null;
+  editintro?: Record<string, string> | null;
+}
+interface EditUserInfo {
+  rights?: string[] | null;
+  options?: Record<string, boolean | string> | null;
+}
+interface EditQueryInfo {
+  pages?: EditPageInfo[] | null;
+  userinfo?: EditUserInfo | null;
+}
+interface EditApiError {
+  code?: string | null;
+  info?: string | null;
+}
+
+interface EditQueryEnvelope {
+  query?: EditQueryInfo | null;
+  error?: EditApiError | null;
+}
+interface EditCaptchaInfo {
+  type?: string | null;
+  id?: string | null;
+  key?: string | null;
+  url?: string | null;
+  error?: string | null;
+}
+interface EditBodyInfo {
+  result?: string | null;
+  code?: string | null;
+  info?: string | null;
+  warning?: string | null;
+  spamblacklist?: string | null;
+  captcha?: EditCaptchaInfo | null;
+}
+interface EditErrorInfo {
+  code?: string | null;
+  info?: string | null;
+  captcha?: EditCaptchaInfo | null;
+}
+interface EditResultEnvelope {
+  edit?: EditBodyInfo | null;
+  error?: EditErrorInfo | null;
+}
+
+/** 模板搜索项 */
+export class WpTemplateItem {
+  title: string = '';
+  snippet: string = '';
+}
+
+/** TemplateData 里的一个参数 */
+export class WpTemplateParam {
+  name: string = '';
+  label: string = '';
+  desc: string = '';
+  hint: string = '';
+  required: boolean = false;
+  suggested: boolean = false;
+}
+
+/** 一个模板的 TemplateData 摘要 */
+export class WpTemplateData {
+  title: string = '';
+  desc: string = '';
+  params: WpTemplateParam[] = [];
+}
+
+/** Commons 图片搜索结果 */
+export class WpMediaItem {
+  title: string = '';
+  thumb: string = '';
+  url: string = '';
+}
+
+interface TemplateSearchItem { title?: string | null; snippet?: string | null; }
+interface TemplateSearchQuery { search?: TemplateSearchItem[] | null; }
+interface TemplateSearchEnvelope { query?: TemplateSearchQuery | null; }
+interface TdParamInfo {
+  label?: string | null;
+  description?: string | null;
+  required?: boolean | null;
+  suggested?: boolean | null;
+  deprecated?: boolean | null;
+  suggestedvalues?: string[] | null;
+}
+interface TdPageInfo {
+  title?: string | null;
+  description?: string | null;
+  params?: Record<string, TdParamInfo> | null;
+}
+interface TdEnvelope { pages?: Record<string, TdPageInfo> | null; }
+interface MediaImageInfo { thumburl?: string | null; url?: string | null; }
+interface MediaPageInfo { title?: string | null; imageinfo?: MediaImageInfo[] | null; }
+interface MediaQueryInfo { pages?: MediaPageInfo[] | null; }
+interface MediaEnvelope { query?: MediaQueryInfo | null; }
 
 /** 一条账号贡献（action=query&list=usercontribs） */
 export class WpContribution {
@@ -140,33 +271,105 @@ export class WpWiki {
       '&section=new&summary=' + encodeURIComponent('回复：' + heading.trim()) +
       '&text=' + encodeURIComponent(text) +
       '&token=' + encodeURIComponent(token);
-    return await WpWiki.finishEdit(form);
+    const r: WpEditResult = await WpWiki.finishEdit(lang, form);
+    return r.success ? '' : (r.error.length > 0 ? r.error : '保存失败');
   }
 
   // ── 编辑 ──────────────────────────────────────────────────
-  /** 读取 wikitext 原文和当前 revid；保存时把它作为 basetimestamp 检测编辑冲突 */
+  /** 把 HTML 片段转成可读纯文本（编辑提示、防滥用过滤器说明用） */
+  static plainHtml(html: string): string {
+    let s: string = html.replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<span[^>]*style="[^"]*display\s*:\s*none[^"]*"[^>]*>[\s\S]*?<\/span>/gi, ' ')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&#160;/g, ' ')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;/gi, "'")
+      .replace(/&middot;/gi, '·')
+      .replace(/&amp;/gi, '&');
+    s = s.replace(/&#x([0-9a-fA-F]+);/g, (all: string, hex: string): string => {
+      return String.fromCharCode(parseInt(hex, 16));
+    }).replace(/&#(\d+);/g, (all: string, dec: string): string => {
+      return String.fromCharCode(parseInt(dec));
+    });
+    s = s.replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n\n').trim();
+    return s;
+  }
+
+  /** 读取原文、revid、编辑提示、小编辑权限、默认监视与是否允许编辑（对齐官方编辑预加载） */
   static async editSource(lang: string, title: string): Promise<WpEditSource> {
     const res: WpEditSource = new WpEditSource();
-    const url: string = WpApi.baseUrl(lang) + '/w/api.php?action=parse&format=json&formatversion=2' +
-      '&page=' + encodeURIComponent(title) + '&prop=wikitext%7Crevid&redirects=1';
-    const raw: string = await WpHttp.getText(url);
+    const signed: boolean = WpAuth.signedIn();
+    const params: string = 'action=query&format=json&formatversion=2&prop=revisions%7Cinfo' +
+      '&meta=userinfo&uiprop=rights%7Coptions&rvslots=main&rvprop=content%7Cids&rvlimit=1&converttitles=1' +
+      '&inprop=watched%7Ceditintro&titles=' + encodeURIComponent(title) +
+      (signed ? '&intestactions=edit&intestactionsdetail=full' : '');
+    let raw: string = '';
+    if (signed) {
+      raw = await WpAuth.apiGet(params);
+    } else {
+      raw = await WpHttp.getText(WpApi.baseUrl(lang) + '/w/api.php?' + params);
+    }
     if (raw.length === 0) {
       res.error = '没取到条目原文，请检查网络或代理';
       return res;
     }
-    const rev: RegExpMatchArray | null = raw.match(/"revid"\s*:\s*(\d+)/);
-    if (rev !== null && rev.length > 1) {
-      res.revid = parseInt(rev[1]);
-    }
-    const m: RegExpMatchArray | null = raw.match(/"wikitext"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-    if (m === null || m.length < 2) {
+    let env: EditQueryEnvelope | null = null;
+    try {
+      env = JSON.parse(raw) as EditQueryEnvelope;
+    } catch (err) {
       res.error = '没取到条目原文，请检查网络或代理';
       return res;
     }
-    try {
-      res.text = JSON.parse('"' + m[1] + '"') as string;
-    } catch (err) {
-      res.text = m[1];
+    if (env.error !== undefined && env.error !== null && env.error.code !== undefined && env.error.code !== null) {
+      res.error = '读取编辑信息失败：' + (env.error.info ?? env.error.code);
+      return res;
+    }
+    const pages: EditPageInfo[] = env.query?.pages ?? [];
+    if (pages.length === 0) {
+      res.error = '没取到条目原文，请检查网络或代理';
+      return res;
+    }
+    const page: EditPageInfo = pages[0];
+    const revs: EditRevision[] = page.revisions ?? [];
+    if (revs.length === 0) {
+      res.error = '没取到条目原文，请检查网络或代理';
+      return res;
+    }
+    const rev: EditRevision = revs[0];
+    res.text = rev.slots?.main?.content ?? '';
+    res.revid = rev.revid ?? page.revid ?? 0;
+    // 编辑提示：只要 editnotice-*，忽略 -notext 和匿名警告（WikiX 必须登录）
+    const intro: Record<string, string> = page.editintro ?? {};
+    const keys: string[] = Object.keys(intro);
+    for (const k of keys) {
+      if (!k.startsWith('editnotice') || k.endsWith('-notext')) {
+        continue;
+      }
+      const txt: string = WpWiki.plainHtml(intro[k]);
+      if (txt.length > 0 && res.editNotices.indexOf(txt) < 0) {
+        res.editNotices.push(txt);
+      }
+    }
+    const rights: string[] = env.query?.userinfo?.rights ?? [];
+    res.canMinor = signed && (rights.length === 0 || rights.indexOf('minoredit') >= 0);
+    const opts: Record<string, boolean | string> = env.query?.userinfo?.options ?? {};
+    const watched: boolean = page.watched === true;
+    const watchPref: boolean = opts['watchdefault'] === true || opts['watcheditedpagesbydefault'] === true;
+    res.watchDefault = signed && (watched || watchPref);
+    if (signed) {
+      const actions: EditActionItem[] = page.actions?.edit ?? [];
+      if (actions.length > 0) {
+        res.editingAllowed = false;
+        const first: EditActionItem = actions[0];
+        const reason: string = WpWiki.plainHtml(first.text ?? '');
+        res.blockedReason = reason.length > 0 ? reason : ('当前账号不能编辑此页面（' + (first.code ?? '') + '）');
+      }
     }
     return res;
   }
@@ -176,47 +379,233 @@ export class WpWiki {
     return (await WpWiki.editSource(lang, title)).text;
   }
 
-  /** 保存编辑：成功返回空串；带 baseRevid 时由 MediaWiki 检测编辑冲突 */
+  /** 保存编辑：带 baserevid 检测冲突、matags/tags、验证码等，返回结构化结果 */
   static async save(lang: string, title: string, text: string, summary: string,
-    minor: boolean = false, watchPage: boolean = false, baseRevid: number = 0): Promise<string> {
+    opts: WpEditSaveOpts = new WpEditSaveOpts()): Promise<WpEditResult> {
+    const out: WpEditResult = new WpEditResult();
     if (!WpAuth.signedIn()) {
-      return '先登录才能保存';
+      out.error = '先登录才能保存';
+      return out;
     }
     const token: string = await WpAuth.csrf();
     if (token.length === 0) {
-      return '取不到编辑令牌，请重新登录';
+      out.error = '取不到编辑令牌，请重新登录';
+      return out;
     }
     const form: string = 'action=edit&format=json&formatversion=2&assert=user' +
       '&title=' + encodeURIComponent(title) +
       '&text=' + encodeURIComponent(text) +
       '&summary=' + encodeURIComponent(summary.length > 0 ? summary : '通过 WikiX 编辑') +
-      (minor ? '&minor=1' : '') +
-      (watchPage ? '&watchlist=watch' : '') +
-      (baseRevid > 0 ? '&basetimestamp=' + baseRevid.toString() : '') +
+      (opts.minor ? '&minor=1' : '') +
+      '&watchlist=' + (opts.watchPage ? 'watch' : 'unwatch') +
+      (opts.baseRevid > 0 ? '&baserevid=' + opts.baseRevid.toString() : '') +
+      (opts.tags.length > 0 ? '&tags=' + encodeURIComponent(opts.tags) : '') +
+      (opts.captchaId.length > 0 ? '&captchaid=' + encodeURIComponent(opts.captchaId) : '') +
+      (opts.captchaWord.length > 0 ? '&captchaword=' + encodeURIComponent(opts.captchaWord) : '') +
       '&token=' + encodeURIComponent(token);
-    return await WpWiki.finishEdit(form);
+    return await WpWiki.finishEdit(lang, form);
   }
 
-  private static async finishEdit(form: string): Promise<string> {
-    const raw: string = await WpAuth.apiPost(form);
+  // ── 编辑辅助：模板搜索/TemplateData、Commons 媒体搜索 ─────────
+  /** 在 Template 命名空间全文搜索模板 */
+  static async searchTemplates(lang: string, query: string): Promise<WpTemplateItem[]> {
+    const out: WpTemplateItem[] = [];
+    const q: string = query.trim();
+    if (q.length === 0) {
+      return out;
+    }
+    const url: string = WpApi.baseUrl(lang) + '/w/api.php?action=query&format=json&formatversion=2' +
+      '&list=search&srnamespace=10&srlimit=12&srsearch=' + encodeURIComponent(q);
+    const raw: string = await WpHttp.getText(url);
     if (raw.length === 0) {
-      return '没有收到服务器响应，请检查网络或代理';
+      return out;
     }
-    const err: RegExpMatchArray | null = raw.match(/"code"\s*:\s*"([^"]+)"/);
-    if (err !== null && err.length > 1) {
-      return WpWiki.explainCode(err[1], raw);
+    try {
+      const env: TemplateSearchEnvelope = JSON.parse(raw) as TemplateSearchEnvelope;
+      const list: TemplateSearchItem[] = env.query?.search ?? [];
+      for (const one of list) {
+        const item: WpTemplateItem = new WpTemplateItem();
+        item.title = one.title ?? '';
+        item.snippet = WpWiki.plainHtml(one.snippet ?? '');
+        if (item.title.length > 0) {
+          out.push(item);
+        }
+      }
+    } catch (err) {
+      return out;
     }
-    if (raw.indexOf('"result":"Success"') >= 0) {
-      return '';
+    return out;
+  }
+
+  /** 读取模板参数说明（TemplateData），按必填 → 推荐 → 其他排序 */
+  static async templateData(lang: string, title: string): Promise<WpTemplateData> {
+    const res: WpTemplateData = new WpTemplateData();
+    const url: string = WpApi.baseUrl(lang) + '/w/api.php?action=templatedata&format=json&formatversion=2' +
+      '&titles=' + encodeURIComponent(title) + '&lang=' + encodeURIComponent(lang);
+    const raw: string = await WpHttp.getText(url);
+    if (raw.length === 0) {
+      return res;
     }
-    const info: RegExpMatchArray | null = raw.match(/"info"\s*:\s*"([^"]+)"/);
-    if (info !== null && info.length > 1) {
-      return info[1];
+    try {
+      const env: TdEnvelope = JSON.parse(raw) as TdEnvelope;
+      const pages: Record<string, TdPageInfo> = env.pages ?? {};
+      const ids: string[] = Object.keys(pages);
+      if (ids.length === 0) {
+        return res;
+      }
+      const page: TdPageInfo = pages[ids[0]];
+      res.title = page.title ?? title;
+      res.desc = WpWiki.plainHtml(page.description ?? '');
+      const params: Record<string, TdParamInfo> = page.params ?? {};
+      const names: string[] = Object.keys(params);
+      const required: WpTemplateParam[] = [];
+      const suggested: WpTemplateParam[] = [];
+      const optional: WpTemplateParam[] = [];
+      for (const name of names) {
+        const one: TdParamInfo = params[name];
+        if (one.deprecated === true) {
+          continue;
+        }
+        const p: WpTemplateParam = new WpTemplateParam();
+        p.name = name;
+        p.label = one.label ?? name;
+        p.desc = WpWiki.plainHtml(one.description ?? '');
+        const sv: string[] = one.suggestedvalues ?? [];
+        p.hint = sv.length > 0 ? sv[0] : '';
+        p.required = one.required === true;
+        p.suggested = one.suggested === true;
+        if (p.required) {
+          required.push(p);
+        } else if (p.suggested) {
+          suggested.push(p);
+        } else {
+          optional.push(p);
+        }
+      }
+      // 参数太多的模板取前 20 个（必填/推荐优先），避免表单过长导致卡顿
+      res.params = required.concat(suggested).concat(optional).slice(0, 20);
+    } catch (err) {
+      return res;
+    }
+    return res;
+  }
+
+  /** 在 Wikimedia Commons 搜索位图，返回缩略图与原始地址 */
+  static async searchMedia(query: string): Promise<WpMediaItem[]> {
+    const out: WpMediaItem[] = [];
+    const q: string = query.trim();
+    if (q.length === 0) {
+      return out;
+    }
+    const url: string = 'https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2' +
+      '&generator=search&gsrnamespace=6&gsrsearch=' + encodeURIComponent(q + ' filetype:bitmap') +
+      '&gsrlimit=12&prop=imageinfo&iiprop=url%7Cmime&iiurlwidth=240';
+    const raw: string = await WpHttp.getText(url);
+    if (raw.length === 0) {
+      return out;
+    }
+    try {
+      const env: MediaEnvelope = JSON.parse(raw) as MediaEnvelope;
+      const pages: MediaPageInfo[] = env.query?.pages ?? [];
+      for (const page of pages) {
+        const info: MediaImageInfo[] = page.imageinfo ?? [];
+        if (info.length === 0) {
+          continue;
+        }
+        const item: WpMediaItem = new WpMediaItem();
+        item.title = page.title ?? '';
+        item.thumb = WpApi.imageUrl(info[0].thumburl ?? info[0].url ?? '');
+        item.url = WpApi.imageUrl(info[0].url ?? '');
+        if (item.title.length > 0) {
+          out.push(item);
+        }
+      }
+    } catch (err) {
+      return out;
+    }
+    return out;
+  }
+
+  /** 取一张新的图片验证码 id（FancyCaptcha） */
+  static async newCaptchaId(): Promise<string> {
+    const raw: string = await WpAuth.apiGet('action=fancycaptchareload&format=json&formatversion=2');
+    const m: RegExpMatchArray | null = raw.match(/"index"\s*:\s*"([^"]+)"/);
+    if (m !== null && m.length > 1) {
+      return m[1];
     }
     return '';
   }
 
-  private static explainCode(code: string, raw: string): string {
+  /** 读取 MediaWiki: 系统消息并清洗成纯文本（防滥用过滤器返回的提示） */
+  private static async parseSystemMessage(lang: string, key: string): Promise<string> {
+    const page: string = 'MediaWiki:' + key;
+    const url: string = WpApi.baseUrl(lang) + '/w/api.php?action=parse&format=json&formatversion=2' +
+      '&prop=text&disableeditsection=1&disablelimitreport=1&page=' + encodeURIComponent(page);
+    const raw: string = await WpHttp.getText(url);
+    if (raw.length === 0) {
+      return '';
+    }
+    const m: RegExpMatchArray | null = raw.match(/"text"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+    if (m === null || m.length < 2) {
+      return '';
+    }
+    try {
+      return WpWiki.plainHtml(JSON.parse('"' + m[1] + '"') as string);
+    } catch (err) {
+      return WpWiki.plainHtml(m[1]);
+    }
+  }
+
+  private static async finishEdit(lang: string, form: string): Promise<WpEditResult> {
+    const out: WpEditResult = new WpEditResult();
+    const raw: string = await WpAuth.apiPost(form);
+    if (raw.length === 0) {
+      out.error = '没有收到服务器响应，请检查网络或代理';
+      return out;
+    }
+    let env: EditResultEnvelope | null = null;
+    try {
+      env = JSON.parse(raw) as EditResultEnvelope;
+    } catch (err) {
+      out.error = '保存失败：服务器返回内容无法解析';
+      return out;
+    }
+    const edit: EditBodyInfo | null | undefined = env.edit;
+    const err: EditErrorInfo | null | undefined = env.error;
+    const cap: EditCaptchaInfo | null | undefined = edit?.captcha ?? err?.captcha ?? null;
+    // 成功
+    if (edit?.result === 'Success') {
+      out.success = true;
+      return out;
+    }
+    // 验证码挑战（图片或 hCaptcha）
+    if (cap !== undefined && cap !== null) {
+      out.captchaType = cap.type ?? '';
+      out.captchaId = cap.id ?? '';
+      out.captchaKey = cap.key ?? '';
+      out.captchaUrl = cap.url ?? '';
+      if (out.captchaType.length === 0 && out.captchaId.length === 0 && out.captchaKey.length > 0) {
+        out.captchaType = 'hcaptcha';
+      }
+      out.error = cap.error ?? '';
+      return out;
+    }
+    const code: string = err?.code ?? edit?.code ?? '';
+    const info: string = err?.info ?? edit?.info ?? edit?.warning ?? edit?.spamblacklist ?? '';
+    if (code.length > 0) {
+      out.error = await WpWiki.explainCode(lang, code, info);
+      return out;
+    }
+    if (info.length > 0) {
+      out.error = WpWiki.plainHtml(info);
+      return out;
+    }
+    // 不可识别的响应绝不能当成功
+    out.error = '保存失败：服务器返回了无法识别的结果';
+    return out;
+  }
+
+  private static async explainCode(lang: string, code: string, info: string): Promise<string> {
     if (code === 'protectedpage') {
       return '这个页面被保护了，当前账号不能编辑';
     }
@@ -226,18 +615,30 @@ export class WpWiki {
     if (code === 'blocked') {
       return '该账号被封禁，不能编辑';
     }
-    if (code === 'abusefilter-disallowed') {
-      return '内容触发了站点的防滥用过滤器';
-    }
     if (code === 'editconflict') {
       return '编辑冲突：这个条目在你编辑期间已被其他人修改。请先复制你的改动，返回重新进入编辑后再合并保存';
     }
-    if (code === 'badcaptcha' || code === 'captcha') {
-      return '站点要求输入验证码，当前客户端暂不支持验证码编辑';
+    if (code.startsWith('abusefilter-')) {
+      let key: string = '';
+      const angle: RegExpMatchArray | null = info.match(/⧼([^⧽]+)⧽/);
+      if (angle !== null && angle.length > 1) {
+        key = angle[1];
+      } else if (info.length > 0 && info.length < 100 && info.indexOf('abusefilter-') >= 0) {
+        key = info.replace(/[[\]⧼⧽]/g, '').trim();
+      }
+      if (key.length > 0) {
+        const parsed: string = await WpWiki.parseSystemMessage(lang, key);
+        if (parsed.length > 0) {
+          return parsed;
+        }
+      }
+      return info.length > 0 ? WpWiki.plainHtml(info) : '内容触发了站点的防滥用过滤器';
     }
-    const info: RegExpMatchArray | null = raw.match(/"info"\s*:\s*"([^"]+)"/);
-    if (info !== null && info.length > 1) {
-      return info[1];
+    if (code === 'badcaptcha' || code === 'captchafailed') {
+      return info.length > 0 ? WpWiki.plainHtml(info) : '验证码不正确，请重新输入';
+    }
+    if (info.length > 0) {
+      return WpWiki.plainHtml(info);
     }
     return '保存失败：' + code;
   }
@@ -300,7 +701,7 @@ export class WpWiki {
     }
     const err: RegExpMatchArray | null = raw.match(/"code"\s*:\s*"([^"]+)"/);
     if (err !== null && err.length > 1) {
-      return WpWiki.explainCode(err[1], raw);
+      return await WpWiki.explainCode(lang, err[1], raw);
     }
     return '';
   }

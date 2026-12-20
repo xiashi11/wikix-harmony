@@ -154,13 +154,17 @@ export class WpHttp {
     return out;
   }
 
-  /** 二进制下载（用于图片存相册） */
-  static async getBuffer(url: string): Promise<ArrayBuffer | null> {
+  /** 二进制下载（用于图片存相册）；可带会话 Cookie 等额外请求头 */
+  static async getBuffer(url: string, extraHeaders: Record<string, string> = {}): Promise<ArrayBuffer | null> {
     const client = http.createHttp();
     try {
       const headers: Record<string, string> = {
         'User-Agent': 'WikipediaHarmony/1.0 (HarmonyOS ArkTS; contact: local-dev)'
       };
+      const keys: string[] = Object.keys(extraHeaders);
+      for (const k of keys) {
+        headers[k] = extraHeaders[k];
+      }
       const options: http.HttpRequestOptions = {
         method: http.RequestMethod.GET,
         header: headers,

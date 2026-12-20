@@ -126,6 +126,16 @@ export class WpAuth {
     }
   }
 
+  /** 带登录 Cookie 下载二进制内容（例如 FancyCaptcha 图片） */
+  static async fetchBytes(url: string): Promise<ArrayBuffer | null> {
+    const headers: Record<string, string> = {};
+    const ck: string = WpAuth.cookieHeader();
+    if (ck.length > 0) {
+      headers['Cookie'] = ck;
+    }
+    return await WpHttp.getBuffer(url, headers);
+  }
+
   static async apiGet(params: string): Promise<string> {
     const url: string = WpAuth.base() + '/w/api.php?' + params;
     const headers: Record<string, string> = {};

@@ -5,11 +5,35 @@ import { WpNav, WpPageParam } from '../common/WpNav';
 import { WpBackButton, WpIcon } from '../common/WpIcon';
 import { wpImmersiveMaterial } from '../common/WpGlass';
 import { WpAuth } from '../common/WpAuth';
-import { WpWiki, WpEditSource } from '../model/WpWiki';
+import { WpWiki, WpEditSource, WpEditResult, WpEditSaveOpts,
+  WpTemplateItem, WpTemplateData, WpTemplateParam, WpMediaItem } from '../model/WpWiki';
 import { WpApi } from '../model/WpApi';
 import { WpHttp, WpResponse } from '../common/WpHttp';
 import { WpHaptic } from '../common/WpMotion';
 import { WpHz } from '../common/WpHz';
+import { WpStore } from '../model/WpStore';
+import { fileIo } from '@kit.CoreFileKit';
+import { common } from '@kit.AbilityKit';
+import { webview } from '@kit.ArkWeb';
+
+/** WebView 里的 hCaptcha 回调桥 */
+class HCaptchaBridge {
+  private cb: (msg: string) => void = (msg: string) => {};
+
+  setCallback(cb: (msg: string) => void): void {
+    this.cb = cb;
+  }
+
+  postMessage(msg: string): void {
+    this.cb(msg);
+  }
+}
+
+interface HCaptchaBridgeMsg {
+  type?: string;
+  token?: string;
+  message?: string;
+}
 
 /**
  * 可视化编辑的一个块：标题 / 段落 / 列表 / 模板表格。
@@ -43,11 +67,61 @@ export struct WpEditPage {
   @State busy: boolean = false;
   @State msg: string = '';
   @State previewOn: boolean = false;
+  @State sheetShow: boolean = false;
+  @State sheetMode: string = '';
   @State previewDoc: WpWikiDoc = new WpWikiDoc();
   @State signedIn: boolean = false;
   @State minor: boolean = false;
   @State watchPage: boolean = false;
-  /** 进入编辑时读到的版本号，保存时作为 basetimestamp 检测冲突 */
+  @State canMinor: boolean = false;
+  /** 编辑提示（MediaWiki editnotice） */
+  @State editNotices: string[] = [];
+  @State editingAllowed: boolean = true;
+  @State blockedReason: string = '';
+  /** 图片验证码 / hCaptcha 挑战 */
+  @State captchaOn: boolean = false;
+  @State captchaType: string = '';
+  @State captchaId: string = '';
+  @State captchaKey: string = '';
+  @State captchaImage: string = '';
+  @State captchaWord: string = '';
+  @State captchaError: string = '';
+  /** hCaptcha（Web 组件）状态 */
+  @State hcaptchaLoading: boolean = false;
+  @State hcaptchaMsg: string = '';
+  @State hcaptchaReady: boolean = false;
+  private hcBridge: HCaptchaBridge = new HCaptchaBridge();
+  private hcController: webview.WebviewController = new webview.WebviewController();
+  private hcLoaded: boolean = false;
+  /** 最近用过的编辑摘要（本机保存） */
+  @State summaryHistory: string[] = [];
+  /** 插入模板 / 图片面板 */
+  @State insertTab: string = 'template';
+  @State tplQuery: string = '';
+  @State tplResults: WpTemplateItem[] = [];
+  @State tplSearching: boolean = false;
+  @State tplPicked: string = '';
+  @State tplLoading: boolean = false;
+  @State tplData: WpTemplateData = new WpTemplateData();
+  @State tplValues: string[] = [];
+  @State tplError: string = '';
+  @State mediaQuery: string = '';
+  @State mediaResults: WpMediaItem[] = [];
+  @State mediaSearching: boolean = false;
+  @State mediaPicked: string = '';
+  @State mediaThumb: string = '';
+  @State mediaCaption: string = '';
+  @State mediaAlt: string = '';
+  @State mediaPos: string = 'right';
+  @State mediaType: string = 'thumb';
+  @State mediaWidth: string = '';
+  @State mediaHeight: string = '';
+  @State mediaError: string = '';
+  @State findOpen: boolean = false;
+  @State findQuery: string = '';
+  @State findReplace: string = '';
+  @State findMsg: string = '';
+  /** 进入编辑时读到的版本号，保存时作为 baserevid 检测冲突 */
   private baseRevid: number = 0;
   /** 光标/选区位置，工具条按它插入标记 */
   @State selStart: number = 0;
@@ -85,6 +159,24 @@ export struct WpEditPage {
   aboutToAppear(): void {
     WpAuth.load();
     this.signedIn = WpAuth.signedIn();
+    this.hcBridge.setCallback((msg: string) => {
+      this.onHCaptchaBridge(msg);
+    });
+    try {
+      const raw: string = WpStore.readRaw('editSummaries', '');
+      if (raw.length > 0) {
+        const arr: string[] = JSON.parse(raw) as string[];
+        const out: string[] = [];
+        for (const one of arr) {
+          if (one.length > 0 && out.indexOf(one) < 0) {
+            out.push(one);
+          }
+        }
+        this.summaryHistory = out.slice(0, 8);
+      }
+    } catch (err) {
+      this.summaryHistory = [];
+    }
     const p: WpPageParam | null = this.param;
     if (p !== null) {
       this.lang = p.lang;
@@ -102,6 +194,14 @@ export struct WpEditPage {
     const src: WpEditSource = await WpWiki.editSource(this.lang, this.title);
     const full: string = src.text;
     this.baseRevid = src.revid;
+    this.editNotices = src.editNotices;
+    this.canMinor = this.signedIn && src.canMinor;
+    this.watchPage = src.watchDefault;
+    this.editingAllowed = src.editingAllowed;
+    this.blockedReason = src.blockedReason;
+    if (src.error.length > 0) {
+      this.msg = src.error;
+    }
     this.fullText = full;
     if (this.section.length > 0) {
       this.text = WpEditPage.sectionBody(full, this.section);
@@ -123,10 +223,186 @@ export struct WpEditPage {
       }
     }
     this.loading = false;
-    if (full.length === 0) {
+    if (full.length === 0 && this.msg.length === 0) {
       this.msg = '没取到条目原文，请检查网络或代理';
     }
+    if (this.editNotices.length > 0) {
+      // 对齐官方：编辑提示默认自动弹出，也可从页面内再次打开
+      setTimeout(() => {
+        this.openSheet('notices');
+      }, 450);
+    }
     this.buildBlocks(this.text);
+  }
+
+  /** 记住最近摘要，下次编辑可直接点选 */
+  private rememberSummary(text: string): void {
+    const t: string = text.trim();
+    if (t.length === 0) {
+      return;
+    }
+    const next: string[] = [t];
+    for (const one of this.summaryHistory) {
+      if (one !== t && next.length < 8) {
+        next.push(one);
+      }
+    }
+    this.summaryHistory = next;
+    WpStore.writeRaw('editSummaries', JSON.stringify(next));
+  }
+
+  /** 点摘要快捷词时保留章节前缀 */
+  private applySummaryChip(text: string): void {
+    let prefix: string = '';
+    const end: number = this.summary.indexOf('*/ ');
+    if (this.summary.startsWith('/*') && end >= 0) {
+      prefix = this.summary.substring(0, end + 3);
+    }
+    this.summary = prefix + text;
+  }
+
+  /** 图片验证码地址（优先用服务端给的 url，没有就按 FancyCaptcha 规则拼） */
+  private captchaImageUrl(id: string, url: string): string {
+    if (url.startsWith('http')) {
+      return url;
+    }
+    if (url.startsWith('/')) {
+      return WpAuth.base() + url;
+    }
+    return WpAuth.base() + '/w/index.php?title=Special:Captcha/image&wpCaptchaId=' + encodeURIComponent(id);
+  }
+
+  private async loadCaptchaImage(id: string, url: string): Promise<void> {
+    this.captchaError = '';
+    this.captchaImage = '';
+    const buf: ArrayBuffer | null = await WpAuth.fetchBytes(this.captchaImageUrl(id, url));
+    if (buf === null) {
+      this.captchaError = '验证码图片加载失败，点图片重试';
+      return;
+    }
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const path: string = ctx.cacheDir + '/wikix_captcha_' + Date.now().toString() + '.png';
+      const file = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE);
+      fileIo.writeSync(file.fd, buf);
+      fileIo.closeSync(file);
+      this.captchaImage = 'file://' + path;
+    } catch (err) {
+      this.captchaError = '验证码图片保存失败，点图片重试';
+    }
+  }
+
+  private async prepareCaptcha(res: WpEditResult): Promise<void> {
+    this.captchaOn = true;
+    this.captchaType = res.captchaType;
+    this.captchaKey = res.captchaKey;
+    this.captchaId = res.captchaId;
+    this.captchaWord = '';
+    this.captchaError = res.error;
+    this.hcaptchaReady = false;
+    this.hcaptchaLoading = false;
+    this.hcaptchaMsg = '';
+    if (this.captchaType === 'hcaptcha') {
+      this.msg = '请完成人机验证';
+      setTimeout(() => {
+        if (this.captchaOn && this.captchaType === 'hcaptcha' && !this.hcaptchaReady) {
+          this.openHCaptcha();
+        }
+      }, 350);
+      return;
+    }
+    if (this.captchaId.length === 0) {
+      this.captchaId = await WpWiki.newCaptchaId();
+    }
+    if (this.captchaId.length > 0) {
+      await this.loadCaptchaImage(this.captchaId, res.captchaUrl);
+    } else {
+      this.captchaError = '取不到验证码，请稍后重试';
+    }
+  }
+
+  // ── hCaptcha：官方使用 hCaptcha 组件；这里用 ArkWeb 加载 Wikimedia 的 hCaptcha 页面，
+  //    通过 JS 桥拿 token，再作为 captchaword 提交（与官方 captchaid=null, captchaword=token 一致）──
+
+  private hcSiteKey(): string {
+    return this.captchaKey.length > 0 ? this.captchaKey : 'e11698d6-51ca-4980-875c-72309c6678cc';
+  }
+
+  private buildHCaptchaHtml(): string {
+    const key: string = this.hcSiteKey();
+    return '<!DOCTYPE html><html><head><meta charset="utf-8">' +
+      '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+      '<style>html,body{margin:0;padding:0;height:100%;background:transparent;' +
+      'display:flex;align-items:center;justify-content:center;}#cap{width:100%;display:flex;justify-content:center;}</style>' +
+      '<script src="https://assets-hcaptcha.wikimedia.org/1/api.js?render=explicit&onload=wxReady" async defer></script>' +
+      '<script>' +
+      'var wxTried=false;' +
+      'function wxRender(){if(wxTried||!window.hcaptcha){return;}wxTried=true;try{' +
+      'hcaptcha.render("cap",{sitekey:"' + key + '",' +
+      'callback:function(t){try{window.wxBridge.postMessage(JSON.stringify({type:"token",token:t}));}catch(e){}},' +
+      '"error-callback":function(e){try{window.wxBridge.postMessage(JSON.stringify({type:"error",message:String(e)}));}catch(err){}return true;},' +
+      '"expired-callback":function(){try{window.wxBridge.postMessage(JSON.stringify({type:"expired"}));}catch(e){}}});' +
+      '}catch(e){try{window.wxBridge.postMessage(JSON.stringify({type:"error",message:String(e)}));}catch(err){}}}' +
+      'function wxReady(){wxRender();}' +
+      'var wxTimer=setInterval(function(){if(window.hcaptcha){wxRender();clearInterval(wxTimer);}},300);' +
+      'setTimeout(function(){if(!wxTried){try{window.wxBridge.postMessage(JSON.stringify({type:"error",message:"加载超时"}));}catch(e){}}},20000);' +
+      '</script></head><body><div id="cap"></div></body></html>';
+  }
+
+  private openHCaptcha(): void {
+    this.hcaptchaLoading = true;
+    this.hcaptchaMsg = '';
+    this.hcaptchaReady = false;
+    this.hcLoaded = false;
+    this.openSheet('hcaptcha');
+  }
+
+  /** Web 组件的 controller 就绪后注入桥并加载 hCaptcha 页 */
+  private loadHCaptcha(): void {
+    if (this.hcLoaded) {
+      return;
+    }
+    this.hcLoaded = true;
+    try {
+      try {
+        this.hcController.deleteJavaScriptRegister('wxBridge');
+      } catch (err) {
+      }
+      this.hcController.registerJavaScriptProxy(this.hcBridge, 'wxBridge', ['postMessage']);
+      this.hcController.refresh();
+      this.hcController.loadData(this.buildHCaptchaHtml(), 'text/html', 'UTF-8', 'https://meta.wikimedia.org/');
+    } catch (err) {
+      this.hcaptchaLoading = false;
+      this.hcaptchaMsg = '人机验证加载失败，请重试';
+    }
+  }
+
+  private onHCaptchaBridge(msg: string): void {
+    try {
+      const m: HCaptchaBridgeMsg = JSON.parse(msg) as HCaptchaBridgeMsg;
+      const type: string = m.type ?? '';
+      if (type === 'token') {
+        const token: string = m.token ?? '';
+        if (token.length > 0) {
+          this.captchaWord = token;
+          this.hcaptchaReady = true;
+          this.hcaptchaLoading = false;
+          this.hcaptchaMsg = '验证通过';
+          this.msg = '人机验证已通过，可点保存提交';
+          WpHaptic.tap();
+          this.sheetShow = false;
+        }
+      } else if (type === 'error') {
+        this.hcaptchaLoading = false;
+        this.hcaptchaMsg = '验证失败：' + (m.message ?? '请重试');
+      } else if (type === 'expired') {
+        this.hcaptchaReady = false;
+        this.captchaWord = '';
+        this.hcaptchaLoading = false;
+        this.hcaptchaMsg = '验证已过期，请重新验证';
+      }
+    } catch (err) {
+    }
   }
 
   // ── 可视化编辑：wikitext ⇄ 块 ──────────────────────────────
@@ -574,7 +850,23 @@ export struct WpEditPage {
     }
     this.previewDoc = WpWikiDocParser.parse(html);
     this.msg = '';
-    this.previewOn = true;
+    this.openSheet('preview');
+  }
+
+  private async refreshCaptcha(): Promise<void> {
+    if (this.captchaType === 'hcaptcha') {
+      this.captchaWord = '';
+      this.hcaptchaReady = false;
+      this.openHCaptcha();
+      return;
+    }
+    this.captchaId = await WpWiki.newCaptchaId();
+    this.captchaWord = '';
+    if (this.captchaId.length > 0) {
+      await this.loadCaptchaImage(this.captchaId, '');
+    } else {
+      this.captchaError = '取不到验证码，请稍后重试';
+    }
   }
 
   private async save(): Promise<void> {
@@ -585,20 +877,59 @@ export struct WpEditPage {
       this.msg = '先登录才能保存';
       return;
     }
+    if (!this.editingAllowed) {
+      this.msg = this.blockedReason.length > 0 ? this.blockedReason : '当前账号不能编辑此页面';
+      return;
+    }
+    if (this.summary.trim().length === 0) {
+      this.msg = '请先填写编辑摘要';
+      return;
+    }
+    if (this.captchaOn && this.captchaWord.trim().length === 0) {
+      this.captchaError = this.captchaType === 'hcaptcha' ? '请先完成人机验证' : '请输入验证码';
+      if (this.captchaType === 'hcaptcha') {
+        this.hcaptchaMsg = this.captchaError;
+      }
+      return;
+    }
     this.busy = true;
     this.msg = '正在保存…';
     const finalText: string = this.section.length > 0 ? this.spliceSection() : this.currentBody();
-    const err: string = await WpWiki.save(this.lang, this.title, finalText, this.summary,
-      this.minor, this.watchPage, this.baseRevid);
+    const opts: WpEditSaveOpts = new WpEditSaveOpts();
+    opts.minor = this.minor && this.canMinor;
+    opts.watchPage = this.watchPage;
+    opts.baseRevid = this.baseRevid;
+    opts.tags = this.section.length > 0 ? 'app-section-source' : 'app-full-source';
+    opts.captchaId = this.captchaOn && this.captchaType !== 'hcaptcha' ? this.captchaId : '';
+    opts.captchaWord = this.captchaOn ? this.captchaWord.trim() : '';
+    const res: WpEditResult = await WpWiki.save(this.lang, this.title, finalText, this.summary, opts);
     this.busy = false;
-    if (err.length > 0) {
-      this.msg = err;
+    if (res.success) {
+      this.captchaOn = false;
+      this.captchaWord = '';
+      this.hcaptchaReady = false;
+      this.rememberSummary(this.summary);
+      WpHaptic.tap();
+      AppStorage.setOrCreate('wpReloadRev', Date.now());
+      this.getUIContext().getPromptAction().showToast({ message: '已保存到维基百科' });
+      WpNav.back();
       return;
     }
-    WpHaptic.tap();
-    AppStorage.setOrCreate('wpReloadRev', Date.now());
-    this.getUIContext().getPromptAction().showToast({ message: '已保存到维基百科' });
-    WpNav.back();
+    if (res.captchaType.length > 0) {
+      await this.prepareCaptcha(res);
+      return;
+    }
+    if (res.error.length > 0) {
+      this.msg = res.error;
+      if (this.captchaOn) {
+        this.captchaError = res.error;
+        if (res.error.indexOf('验证码') >= 0) {
+          await this.refreshCaptcha();
+        }
+      }
+      return;
+    }
+    this.msg = '保存失败，请稍后重试';
   }
 
   @Builder
@@ -812,7 +1143,7 @@ export struct WpEditPage {
   toolChip(cmd: string) {
     Text(cmd === 'bold' ? '粗体' : cmd === 'italic' ? '斜体' : cmd === 'link' ? '内链' :
       cmd === 'ext' ? '外链' : cmd === 'ref' ? '引用' : cmd === 'h2' ? '二级标题' :
-      cmd === 'list' ? '列表' : '签名')
+      cmd === 'list' ? '列表' : cmd === 'find' ? '查找' : cmd === 'template' ? '模板' : cmd === 'media' ? '图片' : '签名')
       .fontSize(13)
       .fontColor($r('sys.color.font_primary'))
       .height(32)
@@ -826,6 +1157,25 @@ export struct WpEditPage {
   }
 
   private applyTool(cmd: string): void {
+    if (cmd === 'find') {
+      if (this.visual) {
+        // 查找在源码编辑器里进行：先落回整篇源码
+        this.text = this.currentBody();
+        this.editIndex = -1;
+        this.visual = false;
+      }
+      this.findOpen = true;
+      this.findMsg = '';
+      return;
+    }
+    if (cmd === 'template') {
+      this.openInsert('template');
+      return;
+    }
+    if (cmd === 'media') {
+      this.openInsert('media');
+      return;
+    }
     // 可视化模式：工具条作用于正在编辑的这一块，不用管全文与光标位置
     if (this.visual) {
       if (this.editIndex < 0) {
@@ -846,10 +1196,12 @@ export struct WpEditPage {
         this.linkTarget = '';
         return;
       }
-      if (cmd === 'ext' || cmd === 'ref') {
-        this.getUIContext().getPromptAction().showToast({
-          message: '外链和引用要先插标签，切「源码」再加'
-        });
+      if (cmd === 'ext') {
+        this.blockWrap('[', ']', 'https://example.com 标题');
+        return;
+      }
+      if (cmd === 'ref') {
+        this.blockWrap('<ref>', '</ref>', '来源');
         return;
       }
       if (cmd === 'h2') {
@@ -897,8 +1249,11 @@ export struct WpEditPage {
         this.toolChip('link')
         this.toolChip('ext')
         this.toolChip('ref')
+        this.toolChip('find')
         this.toolChip('h2')
         this.toolChip('list')
+        this.toolChip('template')
+        this.toolChip('media')
         this.toolChip('sign')
       }
       .padding({ top: 2, bottom: 8 })
@@ -1190,6 +1545,1222 @@ export struct WpEditPage {
       .onClick(act)
   }
 
+  private openSheet(mode: string): void {
+    this.sheetMode = mode;
+    this.sheetShow = true;
+    this.previewOn = mode === 'preview';
+  }
+
+  /** 打开插入模板 / 图片面板 */
+  private openInsert(tab: string): void {
+    this.insertTab = tab;
+    this.tplError = '';
+    this.mediaError = '';
+    if (tab === 'template') {
+      this.tplQuery = '';
+      this.tplResults = [];
+      this.tplPicked = '';
+      this.tplData = new WpTemplateData();
+      this.tplValues = [];
+    } else {
+      this.mediaQuery = '';
+      this.mediaResults = [];
+      this.backMedia();
+    }
+    this.openSheet('insert');
+  }
+
+  private trimNs(title: string, prefixRe: RegExp): string {
+    return title.replace(prefixRe, '').trim();
+  }
+
+  private templateName(): string {
+    const raw: string = this.tplData.title.length > 0 ? this.tplData.title : this.tplPicked;
+    return raw.replace(/^(Template|模板)\s*:\s*/i, '').trim();
+  }
+
+  private async runTplSearch(): Promise<void> {
+    if (this.tplSearching) {
+      return;
+    }
+    const q: string = this.tplQuery.trim();
+    if (q.length === 0) {
+      this.tplError = '请输入模板名或关键词';
+      return;
+    }
+    this.tplSearching = true;
+    this.tplError = '';
+    this.tplResults = await WpWiki.searchTemplates(this.lang, q);
+    this.tplSearching = false;
+    if (this.tplResults.length === 0) {
+      this.tplError = '没有找到匹配的模板';
+    }
+  }
+
+  private async pickTemplate(item: WpTemplateItem): Promise<void> {
+    if (this.tplLoading) {
+      return;
+    }
+    this.tplPicked = item.title;
+    this.tplLoading = true;
+    this.tplError = '';
+    const td: WpTemplateData = await WpWiki.templateData(this.lang, item.title);
+    const vals: string[] = [];
+    for (let i = 0; i < td.params.length; i++) {
+      vals.push('');
+    }
+    this.tplData = td;
+    this.tplValues = vals;
+    this.tplLoading = false;
+    if (td.params.length === 0) {
+      this.tplError = '此模板没有参数说明，将直接插入 {{' + this.templateName() + '}}';
+    }
+  }
+
+  private backTpl(): void {
+    this.tplPicked = '';
+    this.tplData = new WpTemplateData();
+    this.tplValues = [];
+    this.tplError = '';
+  }
+
+  private buildTemplateSnippet(): string {
+    const name: string = this.templateName();
+    let out: string = '{{' + name;
+    const params: WpTemplateParam[] = this.tplData.params;
+    for (let i = 0; i < params.length; i++) {
+      if (i >= this.tplValues.length) {
+        break;
+      }
+      const v: string = this.tplValues[i].replace(/\n/g, ' ').trim();
+      if (v.length === 0) {
+        continue;
+      }
+      const key: string = params[i].name;
+      if (/^\d+$/.test(key)) {
+        out += '|' + v;
+      } else {
+        out += '|' + key + '=' + v;
+      }
+    }
+    out += '}}';
+    return out;
+  }
+
+  private async runMediaSearch(): Promise<void> {
+    if (this.mediaSearching) {
+      return;
+    }
+    const q: string = this.mediaQuery.trim();
+    if (q.length === 0) {
+      this.mediaError = '请输入图片关键词';
+      return;
+    }
+    this.mediaSearching = true;
+    this.mediaError = '';
+    this.mediaResults = await WpWiki.searchMedia(q);
+    this.mediaSearching = false;
+    if (this.mediaResults.length === 0) {
+      this.mediaError = 'Commons 上没有找到匹配的图片';
+    }
+  }
+
+  private pickMedia(item: WpMediaItem): void {
+    this.mediaPicked = item.title;
+    this.mediaThumb = item.thumb;
+    this.mediaCaption = '';
+    this.mediaAlt = '';
+    this.mediaPos = 'right';
+    this.mediaType = 'thumb';
+    this.mediaWidth = '';
+    this.mediaHeight = '';
+    this.mediaError = '';
+  }
+
+  private backMedia(): void {
+    this.mediaPicked = '';
+    this.mediaThumb = '';
+    this.mediaCaption = '';
+    this.mediaAlt = '';
+    this.mediaPos = 'right';
+    this.mediaType = 'thumb';
+    this.mediaWidth = '';
+    this.mediaHeight = '';
+    this.mediaError = '';
+  }
+
+  private mediaFileName(): string {
+    return this.mediaPicked.replace(/^(File|文件|Image|图像)\s*:\s*/i, '').trim();
+  }
+
+  private cleanField(s: string): string {
+    return s.replace(/\|/g, '&#124;').replace(/\n/g, ' ').trim();
+  }
+
+  private buildMediaSnippet(): string {
+    const parts: string[] = [];
+    parts.push('File:' + this.mediaFileName());
+    if (this.mediaType === 'frameless') {
+      parts.push('frameless');
+    } else if (this.mediaType === 'frame') {
+      parts.push('frame');
+    } else if (this.mediaType === 'thumb') {
+      parts.push('thumb');
+    }
+    if (this.mediaPos !== 'none') {
+      parts.push(this.mediaPos);
+    }
+    const w: string = this.mediaWidth.trim();
+    const h: string = this.mediaHeight.trim();
+    const wOk: boolean = /^\d+$/.test(w) && parseInt(w) > 0;
+    const hOk: boolean = /^\d+$/.test(h) && parseInt(h) > 0;
+    if (this.mediaType !== 'frame' && this.mediaType !== 'basic') {
+      if (wOk && hOk) {
+        parts.push(w + 'x' + h + 'px');
+      } else if (wOk) {
+        parts.push(w + 'px');
+      } else if (hOk) {
+        parts.push('x' + h + 'px');
+      }
+    }
+    const alt: string = this.cleanField(this.mediaAlt);
+    if (alt.length > 0) {
+      parts.push('alt=' + alt);
+    }
+    const cap: string = this.cleanField(this.mediaCaption);
+    if (cap.length > 0) {
+      parts.push(cap);
+    }
+    return '[[' + parts.join('|') + ']]';
+  }
+
+  /** 把模板/图片 wikitext 插到当前编辑位置（源码光标处；可视化当前块或末尾新段） */
+  private insertSnippet(snippet: string): void {
+    if (this.visual) {
+      if (this.editIndex >= 0 && this.editIndex < this.blocks.length) {
+        const cur: string = this.editRaw;
+        const sep: string = cur.length > 0 && !cur.endsWith('\n') ? '\n' : '';
+        this.editRaw = cur + sep + snippet;
+        this.msg = '已插入到当前段落';
+      } else {
+        const arr: WpVisBlock[] = this.blocks.slice();
+        arr.push(new WpVisBlock('p', snippet));
+        this.blocks = arr;
+        this.editIndex = -1;
+        this.editRaw = '';
+        this.text = this.rebuildText();
+        this.msg = '已插入到正文末尾';
+      }
+    } else {
+      const t: string = this.text;
+      const at: number = Math.max(0, Math.min(this.selStart, t.length));
+      const before: string = t.substring(0, at);
+      const after: string = t.substring(at);
+      const pre: string = before.length > 0 && !before.endsWith('\n') ? '\n' : '';
+      const post: string = after.length > 0 && !after.startsWith('\n') ? '\n' : '';
+      const ins: string = pre + snippet + post;
+      this.text = before + ins + after;
+      const caret: number = before.length + ins.length;
+      this.selStart = caret;
+      this.selEnd = caret;
+      this.editor.caretPosition(caret);
+      this.msg = '已插入到光标处';
+    }
+    this.bump();
+    WpHaptic.tap();
+    this.getUIContext().getPromptAction().showToast({ message: this.msg });
+  }
+
+  private insertTemplateDone(): void {
+    const snippet: string = this.buildTemplateSnippet();
+    this.insertSnippet(snippet);
+    this.sheetShow = false;
+  }
+
+  private insertMediaDone(): void {
+    if (this.mediaPicked.length === 0) {
+      return;
+    }
+    const snippet: string = this.buildMediaSnippet();
+    this.insertSnippet(snippet);
+    this.sheetShow = false;
+  }
+
+  /** 源码查找：从当前选区往后找，找不到回到开头 */
+  private findNext(): void {
+    const q: string = this.findQuery;
+    if (q.length === 0) {
+      this.findMsg = '先输入要查找的内容';
+      return;
+    }
+    const t: string = this.text;
+    let from: number = Math.max(0, Math.min(this.selEnd, t.length));
+    let idx: number = t.indexOf(q, from);
+    if (idx < 0 && from > 0) {
+      idx = t.indexOf(q, 0);
+    }
+    if (idx < 0) {
+      this.findMsg = '未找到「' + q + '」';
+      return;
+    }
+    this.editor.setTextSelection(idx, idx + q.length);
+    this.selStart = idx;
+    this.selEnd = idx + q.length;
+    this.findMsg = '已定位到第 ' + (idx + 1).toString() + ' 个字符';
+    WpHaptic.tap();
+  }
+
+  private findPrev(): void {
+    const q: string = this.findQuery;
+    if (q.length === 0) {
+      this.findMsg = '先输入要查找的内容';
+      return;
+    }
+    const t: string = this.text;
+    const upto: number = Math.max(0, Math.min(this.selStart - 1, t.length));
+    let idx: number = upto > 0 ? t.lastIndexOf(q, upto) : -1;
+    if (idx < 0) {
+      idx = t.lastIndexOf(q);
+    }
+    if (idx < 0) {
+      this.findMsg = '未找到「' + q + '」';
+      return;
+    }
+    this.editor.setTextSelection(idx, idx + q.length);
+    this.selStart = idx;
+    this.selEnd = idx + q.length;
+    this.findMsg = '已定位到第 ' + (idx + 1).toString() + ' 个字符';
+    WpHaptic.tap();
+  }
+
+  private replaceCurrent(): void {
+    const q: string = this.findQuery;
+    if (q.length === 0) {
+      this.findMsg = '先输入要查找的内容';
+      return;
+    }
+    const t: string = this.text;
+    const s: number = Math.min(this.selStart, this.selEnd);
+    const e: number = Math.max(this.selStart, this.selEnd);
+    if (e > s && t.substring(s, e) === q) {
+      const rep: string = this.findReplace;
+      this.text = t.substring(0, s) + rep + t.substring(e);
+      const caret: number = s + rep.length;
+      this.selStart = caret;
+      this.selEnd = caret;
+      this.editor.caretPosition(caret);
+      this.findMsg = '已替换 1 处';
+      WpHaptic.tap();
+      return;
+    }
+    // 当前没选中匹配项：先定位到下一处
+    this.findNext();
+    this.findMsg = this.findMsg.startsWith('未找到') || this.findMsg.startsWith('先输入') ? this.findMsg : '已选中下一处，再点「替换」确认';
+  }
+
+  private replaceAll(): void {
+    const q: string = this.findQuery;
+    if (q.length === 0) {
+      this.findMsg = '先输入要查找的内容';
+      return;
+    }
+    const parts: string[] = this.text.split(q);
+    const count: number = parts.length - 1;
+    if (count <= 0) {
+      this.findMsg = '未找到「' + q + '」';
+      return;
+    }
+    this.text = parts.join(this.findReplace);
+    this.selStart = 0;
+    this.selEnd = 0;
+    this.editor.caretPosition(0);
+    this.findMsg = '已替换 ' + count.toString() + ' 处';
+    WpHaptic.tap();
+  }
+
+  @Builder
+  findBar() {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        TextInput({ placeholder: '查找内容', text: this.findQuery })
+          .layoutWeight(1)
+          .height(34)
+          .fontSize(13)
+          .borderRadius(10)
+          .backgroundColor($r('sys.color.comp_background_list_card'))
+          .onChange((v: string) => {
+            this.findQuery = v;
+            this.findMsg = '';
+          })
+          .onSubmit(() => {
+            this.findNext();
+          })
+        TextInput({ placeholder: '替换为（可选）', text: this.findReplace })
+          .layoutWeight(1)
+          .height(34)
+          .fontSize(13)
+          .borderRadius(10)
+          .backgroundColor($r('sys.color.comp_background_list_card'))
+          .onChange((v: string) => {
+            this.findReplace = v;
+          })
+      }
+      .width('100%')
+
+      Row({ space: 6 }) {
+        this.miniChip('上一个', () => {
+          this.findPrev();
+        })
+        this.miniChip('下一个', () => {
+          this.findNext();
+        })
+        this.miniChip('替换', () => {
+          this.replaceCurrent();
+        })
+        this.miniChip('全部替换', () => {
+          this.replaceAll();
+        })
+        this.miniChip('关闭', () => {
+          this.findOpen = false;
+          this.findMsg = '';
+        })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      if (this.findMsg.length > 0) {
+        Text(this.findMsg)
+          .fontSize(11)
+          .lineHeight(16)
+          .fontColor($r('app.color.wp_brand'))
+          .width('100%')
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+    }
+    .width('100%')
+    .padding(8)
+    .borderRadius(12)
+    .backgroundColor($r('sys.color.comp_background_tertiary'))
+    .margin({ bottom: 6 })
+  }
+
+  @Builder
+  summaryChip(label: string) {
+    Text(label)
+      .fontSize(12)
+      .fontColor($r('sys.color.font_primary'))
+      .height(28)
+      .padding({ left: 10, right: 10 })
+      .borderRadius(9)
+      .backgroundColor($r('sys.color.comp_background_tertiary'))
+      .maxLines(1)
+      .onClick(() => {
+        this.applySummaryChip(label);
+      })
+  }
+
+  @Builder
+  noticesSheet() {
+    Column({ space: 12 }) {
+      Row() {
+        Text('编辑提示')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('sys.color.font_primary'))
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .padding({ left: 20, right: 56, top: 10, bottom: 2 })
+
+      Scroll() {
+        Column({ space: 12 }) {
+          ForEach(this.editNotices, (txt: string, idx: number) => {
+            Column({ space: 4 }) {
+              if (this.editNotices.length > 1) {
+                Text('提示 ' + (idx + 1).toString())
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.wp_brand'))
+              }
+              Text(txt)
+                .fontSize(13)
+                .lineHeight(20)
+                .fontColor($r('sys.color.font_primary'))
+                .width('100%')
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+          }, (txt: string, idx: number) => 'notice_' + idx.toString())
+        }
+        .width('100%')
+        .padding({ left: 20, right: 20, bottom: 12 })
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .scrollBar(BarState.Off)
+
+      Button('我知道了')
+        .width('100%')
+        .height(44)
+        .fontSize(15)
+        .fontColor($r('app.color.wp_on_brand'))
+        .backgroundColor($r('app.color.wp_brand'))
+        .borderRadius(22)
+        .margin({ left: 20, right: 20, bottom: 18 })
+        .onClick(() => {
+          this.sheetShow = false;
+        })
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 0, right: 0 })
+  }
+
+  @Builder
+  captchaCard() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Text('完成验证')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('sys.color.font_primary'))
+          .layoutWeight(1)
+        if (this.captchaType !== 'hcaptcha') {
+          Text('换一张')
+            .fontSize(12)
+            .fontColor($r('app.color.wp_brand'))
+            .onClick(() => {
+              this.refreshCaptcha();
+            })
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      if (this.captchaType === 'hcaptcha') {
+        Column({ space: 8 }) {
+          if (this.hcaptchaReady || this.captchaWord.length > 0) {
+            Text('人机验证已完成，点「保存修改」提交。')
+              .fontSize(12)
+              .lineHeight(18)
+              .fontColor($r('app.color.wp_brand'))
+              .width('100%')
+          } else {
+            Text('站点要求 hCaptcha 人机验证，完成后才能保存。')
+              .fontSize(12)
+              .lineHeight(18)
+              .fontColor($r('sys.color.font_secondary'))
+              .width('100%')
+          }
+          Button(this.hcaptchaReady || this.captchaWord.length > 0 ? '重新验证' : '进行人机验证')
+            .height(36)
+            .fontSize(13)
+            .fontColor($r('app.color.wp_on_brand'))
+            .backgroundColor($r('app.color.wp_brand'))
+            .borderRadius(10)
+            .onClick(() => {
+              this.refreshCaptcha();
+            })
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+      } else {
+        if (this.captchaImage.length > 0) {
+          Image(this.captchaImage)
+            .width(220)
+            .height(70)
+            .objectFit(ImageFit.Contain)
+            .borderRadius(8)
+            .onClick(() => {
+              this.refreshCaptcha();
+            })
+        } else {
+          Row({ space: 8 }) {
+            LoadingProgress()
+              .width(18)
+              .height(18)
+              .color($r('app.color.wp_brand'))
+            Text('正在加载验证码…')
+              .fontSize(12)
+              .fontColor($r('sys.color.font_secondary'))
+          }
+          .height(70)
+        }
+        TextInput({ placeholder: '输入图片中的验证码', text: this.captchaWord })
+          .height(40)
+          .fontSize(14)
+          .borderRadius(10)
+          .backgroundColor($r('sys.color.comp_background_list_card'))
+          .onChange((v: string) => {
+            this.captchaWord = v;
+            if (this.captchaError.length > 0) {
+              this.captchaError = '';
+            }
+          })
+      }
+
+      if (this.captchaError.length > 0) {
+        Text(this.captchaError)
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor('#D93025')
+          .width('100%')
+      }
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(12)
+    .backgroundColor($r('sys.color.comp_background_tertiary'))
+    .margin({ top: 8 })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  insertTabChip(key: string, label: string) {
+    Text(label)
+      .fontSize(13)
+      .fontWeight(this.insertTab === key ? FontWeight.Medium : FontWeight.Normal)
+      .fontColor(this.insertTab === key ? $r('app.color.wp_on_brand') : $r('sys.color.font_secondary'))
+      .height(32)
+      .padding({ left: 16, right: 16 })
+      .borderRadius(16)
+      .backgroundColor(this.insertTab === key ? $r('app.color.wp_brand') : $r('sys.color.comp_background_tertiary'))
+      .textAlign(TextAlign.Center)
+      .onClick(() => {
+        this.insertTab = key;
+        this.tplError = '';
+        this.mediaError = '';
+      })
+  }
+
+  @Builder
+  mediaOption(label: string, group: string, value: string) {
+    Text(label)
+      .fontSize(12)
+      .fontWeight((group === 'pos' ? this.mediaPos : this.mediaType) === value ? FontWeight.Medium : FontWeight.Normal)
+      .fontColor((group === 'pos' ? this.mediaPos : this.mediaType) === value ? $r('app.color.wp_on_brand') : $r('sys.color.font_primary'))
+      .height(30)
+      .padding({ left: 12, right: 12 })
+      .borderRadius(15)
+      .backgroundColor((group === 'pos' ? this.mediaPos : this.mediaType) === value ? $r('app.color.wp_brand') : $r('sys.color.comp_background_tertiary'))
+      .textAlign(TextAlign.Center)
+      .onClick(() => {
+        if (group === 'pos') {
+          this.mediaPos = value;
+        } else {
+          this.mediaType = value;
+        }
+      })
+  }
+
+  @Builder
+  tplSearchPanel() {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        TextInput({ placeholder: '搜索模板，例如 Infobox 人物、引用', text: this.tplQuery })
+          .layoutWeight(1)
+          .height(40)
+          .fontSize(14)
+          .borderRadius(12)
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .onChange((v: string) => {
+            this.tplQuery = v;
+            if (this.tplError.length > 0) {
+              this.tplError = '';
+            }
+          })
+          .onSubmit(() => {
+            this.runTplSearch();
+          })
+        Button(this.tplSearching ? '搜索中' : '搜索')
+          .height(40)
+          .fontSize(13)
+          .fontColor($r('app.color.wp_on_brand'))
+          .backgroundColor($r('app.color.wp_brand'))
+          .borderRadius(12)
+          .enabled(!this.tplSearching)
+          .onClick(() => {
+            this.runTplSearch();
+          })
+      }
+      .width('100%')
+
+      if (this.tplError.length > 0) {
+        Text(this.tplError)
+          .fontSize(12)
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+      }
+      if (this.tplSearching) {
+        Row({ space: 8 }) {
+          LoadingProgress().width(18).height(18).color($r('app.color.wp_brand'))
+          Text('正在搜索模板…').fontSize(12).fontColor($r('sys.color.font_secondary'))
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+        .padding({ top: 18 })
+      } else if (this.tplResults.length > 0) {
+        List({ space: 8 }) {
+          ForEach(this.tplResults, (item: WpTemplateItem, idx: number) => {
+            ListItem() {
+              Column({ space: 3 }) {
+                Text(this.trimNs(item.title, /^(Template|模板)\s*:\s*/i))
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.wp_brand'))
+                  .width('100%')
+                if (item.snippet.length > 0) {
+                  Text(item.snippet)
+                    .fontSize(12)
+                    .lineHeight(18)
+                    .fontColor($r('sys.color.font_secondary'))
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                }
+              }
+              .width('100%')
+              .padding(12)
+              .borderRadius(12)
+              .backgroundColor($r('sys.color.comp_background_tertiary'))
+              .alignItems(HorizontalAlign.Start)
+              .onClick(() => {
+                this.pickTemplate(item);
+              })
+            }
+          }, (item: WpTemplateItem, idx: number) => 'tpl_' + idx.toString() + '_' + item.title)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .scrollBar(BarState.Off)
+      } else {
+        Text('搜索中文维基的模板命名空间，选中后按参数填写，自动生成 {{模板名|参数=值}}。')
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+      }
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({ left: 20, right: 20, bottom: 12 })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  tplFormPanel() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Text('‹ 返回搜索')
+          .fontSize(13)
+          .fontColor($r('app.color.wp_brand'))
+          .onClick(() => {
+            this.backTpl();
+          })
+        Text(this.templateName())
+          .fontSize(15)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('sys.color.font_primary'))
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      if (this.tplLoading) {
+        Row({ space: 8 }) {
+          LoadingProgress().width(18).height(18).color($r('app.color.wp_brand'))
+          Text('正在读取模板参数…').fontSize(12).fontColor($r('sys.color.font_secondary'))
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else {
+        if (this.tplData.desc.length > 0) {
+          Text(this.tplData.desc)
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor($r('sys.color.font_secondary'))
+            .maxLines(3)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+        if (this.tplError.length > 0) {
+          Text(this.tplError)
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+        }
+        if (this.tplData.params.length > 0) {
+          Scroll() {
+            Column({ space: 10 }) {
+              ForEach(this.tplData.params, (p: WpTemplateParam, idx: number) => {
+                Column({ space: 4 }) {
+                  Row({ space: 6 }) {
+                    Text(p.label.length > 0 ? p.label : p.name)
+                      .fontSize(13)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor($r('sys.color.font_primary'))
+                    if (p.required) {
+                      Text('必填')
+                        .fontSize(10)
+                        .fontColor('#D93025')
+                        .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                        .borderRadius(6)
+                        .backgroundColor($r('sys.color.comp_background_tertiary'))
+                    } else if (p.suggested) {
+                      Text('推荐')
+                        .fontSize(10)
+                        .fontColor($r('app.color.wp_brand'))
+                        .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                        .borderRadius(6)
+                        .backgroundColor($r('sys.color.comp_background_tertiary'))
+                    }
+                    Text(p.name)
+                      .fontSize(11)
+                      .fontColor($r('sys.color.font_tertiary'))
+                      .layoutWeight(1)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+
+                  if (p.desc.length > 0) {
+                    Text(p.desc)
+                      .fontSize(11)
+                      .lineHeight(16)
+                      .fontColor($r('sys.color.font_secondary'))
+                      .width('100%')
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                  TextInput({
+                    placeholder: p.hint.length > 0 ? '例如 ' + p.hint : '留空则不传入',
+                    text: idx < this.tplValues.length ? this.tplValues[idx] : ''
+                  })
+                    .height(38)
+                    .fontSize(13)
+                    .borderRadius(10)
+                    .backgroundColor($r('sys.color.comp_background_tertiary'))
+                    .onChange((v: string) => {
+                      const arr: string[] = this.tplValues.slice();
+                      while (arr.length <= idx) {
+                        arr.push('');
+                      }
+                      arr[idx] = v;
+                      this.tplValues = arr;
+                    })
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start)
+              }, (p: WpTemplateParam, idx: number) => 'tp_' + idx.toString() + '_' + p.name)
+            }
+            .width('100%')
+            .padding({ bottom: 8 })
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .scrollBar(BarState.Off)
+        } else {
+          Column().layoutWeight(1).width('100%')
+        }
+
+        Text('将插入：' + this.buildTemplateSnippet())
+          .fontSize(11)
+          .lineHeight(16)
+          .fontColor($r('sys.color.font_tertiary'))
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+
+        Button('插入模板')
+          .width('100%')
+          .height(44)
+          .fontSize(15)
+          .fontColor($r('app.color.wp_on_brand'))
+          .backgroundColor($r('app.color.wp_brand'))
+          .borderRadius(22)
+          .onClick(() => {
+            this.insertTemplateDone();
+          })
+      }
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({ left: 20, right: 20, bottom: 16 })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  mediaSearchPanel() {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        TextInput({ placeholder: '搜索 Wikimedia Commons 图片', text: this.mediaQuery })
+          .layoutWeight(1)
+          .height(40)
+          .fontSize(14)
+          .borderRadius(12)
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .onChange((v: string) => {
+            this.mediaQuery = v;
+            if (this.mediaError.length > 0) {
+              this.mediaError = '';
+            }
+          })
+          .onSubmit(() => {
+            this.runMediaSearch();
+          })
+        Button(this.mediaSearching ? '搜索中' : '搜索')
+          .height(40)
+          .fontSize(13)
+          .fontColor($r('app.color.wp_on_brand'))
+          .backgroundColor($r('app.color.wp_brand'))
+          .borderRadius(12)
+          .enabled(!this.mediaSearching)
+          .onClick(() => {
+            this.runMediaSearch();
+          })
+      }
+      .width('100%')
+
+      if (this.mediaError.length > 0) {
+        Text(this.mediaError)
+          .fontSize(12)
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+      }
+      if (this.mediaSearching) {
+        Row({ space: 8 }) {
+          LoadingProgress().width(18).height(18).color($r('app.color.wp_brand'))
+          Text('正在搜索图片…').fontSize(12).fontColor($r('sys.color.font_secondary'))
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+        .padding({ top: 18 })
+      } else if (this.mediaResults.length > 0) {
+        List({ space: 8 }) {
+          ForEach(this.mediaResults, (item: WpMediaItem, idx: number) => {
+            ListItem() {
+              Row({ space: 10 }) {
+                if (item.thumb.length > 0) {
+                  Image(item.thumb)
+                    .width(56)
+                    .height(56)
+                    .objectFit(ImageFit.Cover)
+                    .borderRadius(8)
+                    .backgroundColor($r('sys.color.comp_background_tertiary'))
+                }
+                Text(this.trimNs(item.title, /^(File|文件|Image)\s*:\s*/i))
+                  .fontSize(13)
+                  .lineHeight(18)
+                  .fontColor($r('sys.color.font_primary'))
+                  .layoutWeight(1)
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .width('100%')
+              .padding(10)
+              .borderRadius(12)
+              .backgroundColor($r('sys.color.comp_background_tertiary'))
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                this.pickMedia(item);
+              })
+            }
+          }, (item: WpMediaItem, idx: number) => 'med_' + idx.toString() + '_' + item.title)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .scrollBar(BarState.Off)
+      } else {
+        Text('搜索 Wikimedia Commons 的自由版权图片，选中后填写说明，自动生成 [[File:…]]。')
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+      }
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({ left: 20, right: 20, bottom: 12 })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  mediaFormPanel() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Text('‹ 返回搜索')
+          .fontSize(13)
+          .fontColor($r('app.color.wp_brand'))
+          .onClick(() => {
+            this.backMedia();
+          })
+        Text(this.mediaFileName())
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('sys.color.font_primary'))
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Scroll() {
+        Column({ space: 10 }) {
+          if (this.mediaThumb.length > 0) {
+            Image(this.mediaThumb)
+              .width(150)
+              .height(110)
+              .objectFit(ImageFit.Contain)
+              .borderRadius(10)
+              .backgroundColor($r('sys.color.comp_background_tertiary'))
+          }
+          Text('说明文字（caption）')
+            .fontSize(12)
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+          TextInput({ placeholder: '显示在图片下方的说明', text: this.mediaCaption })
+            .height(38)
+            .fontSize(13)
+            .borderRadius(10)
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .onChange((v: string) => {
+              this.mediaCaption = v;
+            })
+          Text('替代文本（alt，读屏用）')
+            .fontSize(12)
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+          TextInput({ placeholder: '可选', text: this.mediaAlt })
+            .height(38)
+            .fontSize(13)
+            .borderRadius(10)
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .onChange((v: string) => {
+              this.mediaAlt = v;
+            })
+
+          Text('位置')
+            .fontSize(12)
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+          Row({ space: 8 }) {
+            this.mediaOption('右侧', 'pos', 'right')
+            this.mediaOption('左侧', 'pos', 'left')
+            this.mediaOption('居中', 'pos', 'center')
+            this.mediaOption('无', 'pos', 'none')
+          }
+          .width('100%')
+
+          Text('类型')
+            .fontSize(12)
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+          Row({ space: 8 }) {
+            this.mediaOption('缩略图', 'type', 'thumb')
+            this.mediaOption('无框', 'type', 'frameless')
+            this.mediaOption('边框', 'type', 'frame')
+            this.mediaOption('原始', 'type', 'basic')
+          }
+          .width('100%')
+
+          Row({ space: 10 }) {
+            Column({ space: 4 }) {
+              Text('宽（像素）')
+                .fontSize(12)
+                .fontColor($r('sys.color.font_secondary'))
+                .width('100%')
+              TextInput({ placeholder: '默认', text: this.mediaWidth })
+                .height(38)
+                .fontSize(13)
+                .type(InputType.Number)
+                .borderRadius(10)
+                .backgroundColor($r('sys.color.comp_background_tertiary'))
+                .onChange((v: string) => {
+                  this.mediaWidth = v;
+                })
+            }
+            .layoutWeight(1)
+            Column({ space: 4 }) {
+              Text('高（像素）')
+                .fontSize(12)
+                .fontColor($r('sys.color.font_secondary'))
+                .width('100%')
+              TextInput({ placeholder: '可选', text: this.mediaHeight })
+                .height(38)
+                .fontSize(13)
+                .type(InputType.Number)
+                .borderRadius(10)
+                .backgroundColor($r('sys.color.comp_background_tertiary'))
+                .onChange((v: string) => {
+                  this.mediaHeight = v;
+                })
+            }
+            .layoutWeight(1)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Bottom)
+
+          Text('将插入：' + this.buildMediaSnippet())
+            .fontSize(11)
+            .lineHeight(16)
+            .fontColor($r('sys.color.font_tertiary'))
+            .width('100%')
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding({ bottom: 8 })
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .scrollBar(BarState.Off)
+
+      Button('插入图片')
+        .width('100%')
+        .height(44)
+        .fontSize(15)
+        .fontColor($r('app.color.wp_on_brand'))
+        .backgroundColor($r('app.color.wp_brand'))
+        .borderRadius(22)
+        .onClick(() => {
+          this.insertMediaDone();
+        })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({ left: 20, right: 20, bottom: 16 })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  insertSheet() {
+    Column({ space: 10 }) {
+      Row() {
+        Text('插入')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('sys.color.font_primary'))
+          .layoutWeight(1)
+        Row({ space: 6 }) {
+          this.insertTabChip('template', '模板')
+          this.insertTabChip('media', '图片')
+        }
+      }
+      .width('100%')
+      .padding({ left: 20, right: 56, top: 10, bottom: 2 })
+      .alignItems(VerticalAlign.Center)
+
+      if (this.insertTab === 'template') {
+        if (this.tplPicked.length > 0) {
+          this.tplFormPanel()
+        } else {
+          this.tplSearchPanel()
+        }
+      } else {
+        if (this.mediaPicked.length > 0) {
+          this.mediaFormPanel()
+        } else {
+          this.mediaSearchPanel()
+        }
+      }
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  hCaptchaSheet() {
+    Column({ space: 8 }) {
+      Row() {
+        Text('人机验证')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('sys.color.font_primary'))
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .padding({ left: 20, right: 56, top: 10, bottom: 2 })
+
+      Text('完成下方 hCaptcha 验证后会自动返回编辑页并填入验证结果。')
+        .fontSize(12)
+        .lineHeight(18)
+        .fontColor($r('sys.color.font_secondary'))
+        .width('100%')
+        .padding({ left: 20, right: 20 })
+
+      if (this.hcaptchaLoading) {
+        Row({ space: 8 }) {
+          LoadingProgress()
+            .width(18)
+            .height(18)
+            .color($r('app.color.wp_brand'))
+          Text('正在加载人机验证…')
+            .fontSize(12)
+            .fontColor($r('sys.color.font_secondary'))
+        }
+        .width('100%')
+        .padding({ left: 20, right: 20 })
+      }
+      if (this.hcaptchaMsg.length > 0) {
+        Text(this.hcaptchaMsg)
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+          .padding({ left: 20, right: 20 })
+      }
+
+      Web({ src: 'about:blank', controller: this.hcController })
+        .width('100%')
+        .layoutWeight(1)
+        .javaScriptAccess(true)
+        .domStorageAccess(true)
+        .backgroundColor(Color.Transparent)
+        .onControllerAttached(() => {
+          this.loadHCaptcha();
+        })
+        .onPageEnd(() => {
+          this.hcaptchaLoading = false;
+          if (this.hcaptchaMsg.length === 0) {
+            this.hcaptchaMsg = '请完成上方人机验证';
+          }
+        })
+
+      Button('取消')
+        .width('100%')
+        .height(44)
+        .fontSize(15)
+        .fontColor($r('sys.color.font_primary'))
+        .backgroundColor($r('sys.color.comp_background_tertiary'))
+        .borderRadius(22)
+        .margin({ left: 20, right: 20, bottom: 16 })
+        .onClick(() => {
+          this.sheetShow = false;
+        })
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  sheetHost() {
+    if (this.sheetMode === 'preview') {
+      this.previewSheet()
+    } else if (this.sheetMode === 'notices') {
+      this.noticesSheet()
+    } else if (this.sheetMode === 'insert') {
+      this.insertSheet()
+    } else if (this.sheetMode === 'hcaptcha') {
+      this.hCaptchaSheet()
+    }
+  }
+
   build() {
     NavDestination() {
       Column() {
@@ -1240,13 +2811,59 @@ export struct WpEditPage {
             .alignItems(HorizontalAlign.Start)
             .margin({ bottom: 8 })
           }
+          if (!this.editingAllowed) {
+            Column({ space: 4 }) {
+              Text('当前不能编辑')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#D93025')
+              Text(this.blockedReason.length > 0 ? this.blockedReason : '当前账号没有编辑此页面的权限。')
+                .fontSize(12)
+                .lineHeight(18)
+                .fontColor($r('sys.color.font_primary'))
+                .maxLines(4)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+            .borderRadius(12)
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .alignItems(HorizontalAlign.Start)
+            .margin({ bottom: 8 })
+          }
+          if (this.editNotices.length > 0) {
+            Row({ space: 8 }) {
+              WpIcon({ iconName: 'info', iconSize: 15, iconColor: $r('app.color.wp_brand') })
+              Text('编辑提示（' + this.editNotices.length.toString() + '）')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.wp_brand'))
+                .layoutWeight(1)
+              Text('查看')
+                .fontSize(12)
+                .fontColor($r('app.color.wp_brand'))
+            }
+            .width('100%')
+            .height(34)
+            .padding({ left: 12, right: 12 })
+            .borderRadius(10)
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .margin({ bottom: 8 })
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.openSheet('notices');
+            })
+          }
           this.modeSwitch()
           this.toolBar()
 
           if (this.visual) {
             this.visualList()
           } else {
-            TextArea({ placeholder: '这里是条目的 wikitext 原文', text: $$this.text, controller: this.editor })
+            if (this.findOpen) {
+              this.findBar()
+            }
+            TextArea({ placeholder: this.editingAllowed ? '这里是条目的 wikitext 原文' : '当前账号不能编辑此页面', text: $$this.text, controller: this.editor })
               .layoutWeight(1)
               .width('100%')
               .fontSize(13)
@@ -1254,6 +2871,7 @@ export struct WpEditPage {
               .backgroundColor($r('sys.color.comp_background_tertiary'))
               .borderRadius(14)
               .padding(12)
+              .enabled(this.editingAllowed)
               .onChange((v: string) => {
                 this.text = v;
               })
@@ -1263,7 +2881,7 @@ export struct WpEditPage {
               })
           }
 
-          TextInput({ placeholder: '编辑摘要（可选）', text: this.summary })
+          TextInput({ placeholder: '编辑摘要（必填）', text: this.summary })
             .height(42)
             .fontSize(14)
             .borderRadius(12)
@@ -1272,6 +2890,22 @@ export struct WpEditPage {
             .onChange((v: string) => {
               this.summary = v;
             })
+
+          Scroll() {
+            Row({ space: 6 }) {
+              this.summaryChip('修正错别字')
+              this.summaryChip('修正语法')
+              this.summaryChip('添加链接')
+              ForEach(this.summaryHistory, (s: string, idx: number) => {
+                this.summaryChip(s)
+              }, (s: string, idx: number) => 'sum_' + idx.toString() + '_' + s.length.toString())
+            }
+            .padding({ top: 6, bottom: 2 })
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .width('100%')
+          .align(Alignment.Start)
 
           Row({ space: 10 }) {
             Checkbox()
@@ -1285,9 +2919,12 @@ export struct WpEditPage {
           }
           .width('100%')
           .height(34)
+          .opacity(this.signedIn && this.canMinor ? 1 : 0.45)
           .alignItems(VerticalAlign.Center)
           .onClick(() => {
-            this.minor = !this.minor;
+            if (this.signedIn && this.canMinor) {
+              this.minor = !this.minor;
+            }
           })
 
           Row({ space: 10 }) {
@@ -1302,10 +2939,17 @@ export struct WpEditPage {
           }
           .width('100%')
           .height(34)
+          .opacity(this.signedIn ? 1 : 0.45)
           .alignItems(VerticalAlign.Center)
           .onClick(() => {
-            this.watchPage = !this.watchPage;
+            if (this.signedIn) {
+              this.watchPage = !this.watchPage;
+            }
           })
+
+          if (this.captchaOn) {
+            this.captchaCard()
+          }
 
           Text('保存即表示你同意以 CC BY-SA 4.0 发布本次修改，内容应为原创或来自可兼容的来源。')
             .fontSize(11)
@@ -1334,14 +2978,14 @@ export struct WpEditPage {
               .onClick(() => {
                 this.preview();
               })
-            Button(this.busy ? '保存中…' : '保存修改')
+            Button(this.busy ? '保存中…' : (this.captchaOn ? '提交验证码并保存' : '保存修改'))
               .layoutWeight(1)
               .height(44)
               .fontSize(15)
               .fontColor($r('app.color.wp_on_brand'))
               .backgroundColor($r('app.color.wp_brand'))
               .borderRadius(22)
-              .enabled(!this.busy)
+              .enabled(!this.busy && this.editingAllowed)
               .onClick(() => {
                 this.save();
               })
@@ -1360,13 +3004,15 @@ export struct WpEditPage {
       systemMaterial: wpImmersiveMaterial(this.material)
     })
     .hideBackButton(true)
-    .bindSheet(this.previewOn, this.previewSheet(), {
-      height: '78%',
+    .bindSheet(this.sheetShow, this.sheetHost(), {
+      height: this.sheetMode === 'notices' ? '72%' : '82%',
       dragBar: true,
       showClose: true,
       preferType: SheetType.BOTTOM,
       onDisappear: () => {
+        this.sheetShow = false;
         this.previewOn = false;
+        this.sheetMode = '';
       }
     })
     .onShown(() => {
