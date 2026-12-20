@@ -21,6 +21,7 @@ import { WpBlock, WpWikiDoc, WpWikiDocParser, wpDecodeText } from '../common/WpW
 import { WpArticleBody, WpBodyAnchor } from './WpArticleBody';
 import { WpAuth } from '../common/WpAuth';
 import { WpWiki } from '../model/WpWiki';
+import { WpScrollMeter } from '../common/WpScroll';
 
 /** 离线快照：原始正文片段 + 元信息，回放时本地重新排版 */
 interface WpOfflineSnap {
@@ -82,6 +83,8 @@ export struct WpArticlePage {
   @State barHide: boolean = false;
   /** 上一帧滚动位置，用来判断滚动方向 */
   private lastY: number = 0;
+  /** 与全局底栏同一套方向计步：累计到阈值才切换，忽略单帧抖动和程序跳转 */
+  private barMeter: WpScrollMeter = new WpScrollMeter();
   @State pressedTool: string = '';
   /** 阅读计时：进入本页记起点，离开时结算给阅读洞察（同一条目多次阅读累加） */
   private readStart: number = 0;
@@ -461,13 +464,16 @@ export struct WpArticlePage {
     }
     const next: boolean = y > 12;
     this.scrolled = next;
-    // 底栏跟随滚动方向：向下收起、向上立刻回来（比阈值更贴手）
+    // 底栏跟随滚动方向：向下累计收起、向上很快回来；单帧微小抖动不切换
     const dy: number = y - this.lastY;
     this.lastY = y;
-    if (dy > 4 || dy < -26) {
-      const hideBar: boolean = dy > 0 && y > 260;
+    if (!this.showToc && !this.showFont) {
+      const hideBar: boolean = this.barMeter.next(this.barHide, y, dy);
       if (hideBar !== this.barHide) {
-        this.getUIContext().animateTo({ duration: WpMotion.base, curve: WpMotion.spring }, () => {
+        this.getUIContext().animateTo({
+          duration: hideBar ? WpMotion.base : WpMotion.quick,
+          curve: hideBar ? WpMotion.soft : WpMotion.spring
+        }, () => {
           this.barHide = hideBar;
         });
       }
@@ -1329,6 +1335,7 @@ export struct WpArticlePage {
       if (!this.showFind) {
         this.closeFind();
       }
+      this.barMeter.reset();
       this.barHide = false;
     } else if (index === 4) {
       this.toggleSave();
@@ -2269,6 +2276,7 @@ export struct WpArticlePage {
         animation: { duration: 320, curve: Curve.EaseOut }
       });
     }
+    this.barMeter.reset();
     this.barHide = false;
   }
 
@@ -2352,6 +2360,7 @@ export struct WpArticlePage {
         });
         // 跳转后正文早已滚过文章头，工具条会处于收起态；这里强制拉回来，
         // 否则用户刚跳完就找不到目录/字号入口，也看不到目录里的高亮项
+        this.barMeter.reset();
         this.barHide = false;
       }
       return;
@@ -2452,12 +2461,15 @@ export struct WpArticlePage {
 
               },
               onHeadVisible: (visible: boolean) => {
-                const hide: boolean = !visible;
-                if (hide !== this.barHide && !this.showToc && !this.showFont) {
-                  this.getUIContext().animateTo({ duration: WpMotion.base, curve: WpMotion.spring }, () => {
-                    this.barHide = hide;
-                  });
+                // 只在回到文章头部时把工具条唤回；往下滚动是否收起交给方向计步，
+                // 避免「标题离开视口」和「向下滚」两套条件互相打架、回滚一点却唤不回工具条
+                if (!visible || !this.barHide || this.showToc || this.showFont) {
+                  return;
                 }
+                this.barMeter.reset();
+                this.getUIContext().animateTo({ duration: WpMotion.quick, curve: WpMotion.spring }, () => {
+                  this.barHide = false;
+                });
               }
             })
               .layoutWeight(1)

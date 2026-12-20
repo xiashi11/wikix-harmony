@@ -128,7 +128,10 @@ struct MainPage {
   private syncTabBar(): void {
     const hidden: boolean = this.barHidden();
     try {
-      this.getUIContext().animateTo({ duration: WpMotion.base, curve: WpMotion.soft }, () => {
+      this.getUIContext().animateTo({
+        duration: hidden ? WpMotion.base : WpMotion.quick,
+        curve: hidden ? WpMotion.soft : WpMotion.spring
+      }, () => {
         this.tabsController.setTabBarTranslate({ x: 0, y: hidden ? 96 : 0 });
         this.tabsController.setTabBarOpacity(hidden ? 0 : 1);
       });
@@ -935,7 +938,10 @@ struct MainPage {
         .opacity(this.barHidden() ? 0 : 1)
         .enabled(!this.barHidden())
         .hitTestBehavior(this.barHidden() ? HitTestMode.None : HitTestMode.Default)
-        .animation({ duration: WpMotion.base, curve: WpMotion.soft })
+        .animation({
+          duration: this.barHidden() ? WpMotion.base : WpMotion.quick,
+          curve: this.barHidden() ? WpMotion.soft : WpMotion.spring
+        })
         // 用默认命中策略：这一层必须自己吃掉点击，不能用 Transparent，
         // 否则事件会穿透到下层 Tabs 的页签条，Tabs 会把索引重置成第 0 个（双击活动跳探索就是这么来的）
       }

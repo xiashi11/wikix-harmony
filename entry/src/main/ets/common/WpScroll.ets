@@ -1,25 +1,82 @@
 /**
  * 底栏滚动收起：按真实滚动偏移的增量方向判定，不看手指触摸。
- * 内容向下滚动（看后面的内容）累计超过阈值 → 收起；
- * 向上回滚超过较小阈值、或回到顶部 → 展开。
- * 横向手势、不可滚动页面、触底回弹都不会误触发。
+ * 参考 HarmonyOS 官方「广场页底部导航栏隐藏/显现」案例：
+ * - 忽略单帧微小抖动，同方向滚动累计到阈值才切换；
+ * - 向下看新内容时收起，向上回看时更快唤回；
+ * - 回到顶部强制展开，巨幅偏移跳变（程序滚动/切换子视图）不当作手势；
+ * - 横向手势、不可滚动页面、触底回弹都不会误触发。
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
+/** 方向滚动计步器：不依赖具体滚动容器，可被全局底栏和条目工具条复用 */
+export class WpScrollMeter {
+  /** 向下收起需要累计的真实滚动距离（vp）：比显示阈值大，避免轻碰就藏 */
+  private static readonly HIDE_DISTANCE: number = 44;
+  /** 向上显示只需一小段回滚，手感更跟手 */
+  private static readonly SHOW_DISTANCE: number = 10;
+  /** 顶部锁定区：几乎回到顶部时永远保持显示 */
+  private static readonly TOP_EDGE: number = 6;
+  /** 还没滚离顶部一小段时不允许收起，防止列表轻微回弹误藏 */
+  private static readonly HIDE_MIN_OFFSET: number = 24;
+  /** 单帧偏移超过此值视为程序跳转，不参与方向累计 */
+  private static readonly MAX_GESTURE_STEP: number = 240;
+
+  private dir: number = 0;
+  private acc: number = 0;
+
+  reset(): void {
+    this.dir = 0;
+    this.acc = 0;
+  }
+
+  /**
+   * 输入本帧滚动增量，返回底栏下一状态。
+   * @param hidden 当前是否已收起
+   * @param offset 当前绝对偏移（vp），回到顶部时强制显示
+   * @param delta 本帧 y 增量（vp）：正数=内容向下滚（看后面），负数=回滚
+   */
+  next(hidden: boolean, offset: number, delta: number): boolean {
+    if (offset <= WpScrollMeter.TOP_EDGE) {
+      this.reset();
+      return false;
+    }
+    if (delta === 0) {
+      return hidden;
+    }
+    if (Math.abs(delta) > WpScrollMeter.MAX_GESTURE_STEP) {
+      this.reset();
+      return hidden;
+    }
+    const dir: number = delta > 0 ? 1 : -1;
+    if (dir !== this.dir) {
+      this.dir = dir;
+      this.acc = 0;
+    }
+    this.acc += Math.abs(delta);
+    if (!hidden && dir > 0 && offset > WpScrollMeter.HIDE_MIN_OFFSET &&
+      this.acc >= WpScrollMeter.HIDE_DISTANCE) {
+      this.acc = 0;
+      return true;
+    }
+    if (hidden && dir < 0 && this.acc >= WpScrollMeter.SHOW_DISTANCE) {
+      this.acc = 0;
+      return false;
+    }
+    return hidden;
+  }
+}
+
 export class WpScroll {
-  /** 方向累计量（vp）：同一方向连续滚动才累加，反向清零 */
-  private static dirAcc: number = 0;
-  private static lastDir: number = 0;
+  private static meter: WpScrollMeter = new WpScrollMeter();
   /** List 的 onScroll 只给偏移不给增量，这里记上一次偏移换算方向 */
   private static lastOffset: number = -1;
   /** 大标题是否已进入实心态（内容压到标题下面时必须实心，否则文字叠在一起） */
   private static headOn: boolean = false;
 
   static reset(): void {
-    WpScroll.dirAcc = 0;
-    WpScroll.lastDir = 0;
+    WpScroll.meter.reset();
     WpScroll.lastOffset = -1;
-    AppStorage.setOrCreate('wpTabHide', false);
+    WpScroll.setHidden(false);
   }
 
   /** 只有绝对偏移的滚动容器（List）用这个；切页签/切子视图时 reset */
@@ -58,28 +115,10 @@ export class WpScroll {
    * @param delta 本次 onScroll 的 yOffset 增量（vp）：正数=内容向下滚，负数=回滚
    */
   static onScroll(offset: number, delta: number): void {
-    if (offset <= 4) {
-      WpScroll.dirAcc = 0;
-      WpScroll.lastDir = 0;
-      WpScroll.setHidden(false);
-      return;
-    }
-    if (delta === 0) {
-      return;
-    }
-    const dir: number = delta > 0 ? 1 : -1;
-    if (dir !== WpScroll.lastDir) {
-      WpScroll.dirAcc = 0;
-      WpScroll.lastDir = dir;
-    }
-    WpScroll.dirAcc += Math.abs(delta);
     const hidden: boolean = AppStorage.get<boolean>('wpTabHide') === true;
-    if (!hidden && dir > 0 && WpScroll.dirAcc >= 32) {
-      WpScroll.dirAcc = 0;
-      WpScroll.setHidden(true);
-    } else if (hidden && dir < 0 && WpScroll.dirAcc >= 14) {
-      WpScroll.dirAcc = 0;
-      WpScroll.setHidden(false);
+    const next: boolean = WpScroll.meter.next(hidden, offset, delta);
+    if (next !== hidden) {
+      WpScroll.setHidden(next);
     }
   }
 }
