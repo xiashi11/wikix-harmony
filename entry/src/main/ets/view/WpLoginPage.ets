@@ -6,6 +6,7 @@ import { WpAuth } from '../common/WpAuth';
 import { WpWiki } from '../model/WpWiki';
 import { WpHaptic } from '../common/WpMotion';
 import { WpStore } from '../model/WpStore';
+import { WpArticleParam } from '../model/WpModels';
 
 /**
  * 账号页（A1）。
@@ -256,6 +257,32 @@ export struct WpLoginPage {
       .margin({ top: 16, bottom: 6 })
   }
 
+  @Builder
+  accountLink(icon: string, title: string, subtitle: string, action: () => void) {
+    Row({ space: 12 }) {
+      WpIcon({ iconName: icon, iconSize: 20, iconColor: $r('sys.color.font_secondary') })
+      Column({ space: 2 }) {
+        Text(title)
+          .fontSize(16)
+          .fontColor($r('sys.color.font_primary'))
+        Text(subtitle)
+          .fontSize(12)
+          .fontColor($r('sys.color.font_secondary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      WpIcon({ iconName: 'chevronRight', iconSize: 16, iconColor: $r('sys.color.font_tertiary') })
+    }
+    .width('100%')
+    .padding(16)
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      action();
+    })
+  }
+
   build() {
     NavDestination() {
       Scroll() {
@@ -346,6 +373,36 @@ export struct WpLoginPage {
                 .margin({ top: 10 })
             }
 
+            Text('账号与协作')
+              .fontSize(13)
+              .fontColor($r('sys.color.font_secondary'))
+              .width('100%')
+              .margin({ top: 22, bottom: 8 })
+
+            Column() {
+              this.accountLink('list', '我的贡献', '查看你在本维基的编辑记录', () => {
+                WpNav.openContributions();
+              })
+              Divider()
+                .strokeWidth(0.5)
+                .color($r('sys.color.comp_divider'))
+                .margin({ left: 48 })
+              this.accountLink('person', '用户页', 'User:' + this.user, () => {
+                WpNav.openArticle(new WpArticleParam('User:' + this.user, this.lang, '', ''));
+              })
+              Divider()
+                .strokeWidth(0.5)
+                .color($r('sys.color.comp_divider'))
+                .margin({ left: 48 })
+              this.accountLink('character', '用户讨论', 'User talk:' + this.user, () => {
+                WpNav.openArticle(new WpArticleParam('User talk:' + this.user, this.lang, '', ''));
+              })
+            }
+            .width('100%')
+            .borderRadius(18)
+            .backgroundColor($r('sys.color.comp_background_list_card'))
+            .clip(true)
+
             Button('退出登录')
               .width('100%')
               .height(46)
@@ -365,7 +422,7 @@ export struct WpLoginPage {
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('sys.color.font_primary'))
                 .width('100%')
-              Text('· 阅读列表在设备之间同步\n· 编辑条目、参与讨论页\n· 监视条目，跟进他人修改')
+              Text('· 阅读列表在设备之间同步\n· 编辑条目、参与讨论页\n· 监视条目，查看贡献、用户页与用户讨论')
                 .fontSize(13)
                 .lineHeight(22)
                 .fontColor($r('sys.color.font_secondary'))

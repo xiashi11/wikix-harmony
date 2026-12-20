@@ -30,6 +30,7 @@ import { WpLoginPage } from '../view/WpLoginPage';
 import { WpTalkPage } from '../view/WpTalkPage';
 import { WpEditPage } from '../view/WpEditPage';
 import { WpWatchlistPage } from '../view/WpWatchlistPage';
+import { WpContributionsPage } from '../view/WpContributionsPage';
 import { WpNotificationsPage } from '../view/WpNotificationsPage';
 import { WpSuggestedPage } from '../view/WpSuggestedPage';
 import { WpRevisionsPage } from '../view/WpRevisionsPage';
@@ -737,6 +738,8 @@ struct MainPage {
       WpEditPage()
     } else if (name === 'watchlist') {
       WpWatchlistPage()
+    } else if (name === 'contributions') {
+      WpContributionsPage()
     } else if (name === 'insights') {
       WpInsightsPage()
     } else if (name === 'interests') {

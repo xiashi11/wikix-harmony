@@ -200,6 +200,12 @@ export class WpNav {
     }
   }
 
+  static openContributions(): void {
+    if (WpNav.stack !== null) {
+      WpNav.stack.pushPathByName('contributions', null, true);
+    }
+  }
+
   static openSuggested(): void {
     if (WpNav.stack !== null) {
       WpNav.stack.pushPathByName('suggested', null, true);

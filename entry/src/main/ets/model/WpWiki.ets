@@ -22,6 +22,56 @@ export class WpWatchResult {
   error: string = '';
 }
 
+/** 一条账号贡献（action=query&list=usercontribs） */
+export class WpContribution {
+  title: string = '';
+  timestamp: string = '';
+  ts: number = 0;
+  comment: string = '';
+  sizediff: number = 0;
+  revid: number = 0;
+  parentid: number = 0;
+  minor: boolean = false;
+  top: boolean = false;
+}
+
+/** 贡献列表一页：cont 非空表示还有下一页 */
+export class WpContribResult {
+  items: WpContribution[] = [];
+  cont: string = '';
+  error: string = '';
+}
+
+interface UcItem {
+  title?: string | null;
+  timestamp?: string | null;
+  comment?: string | null;
+  sizediff?: number | null;
+  revid?: number | null;
+  parentid?: number | null;
+  minor?: boolean | null;
+  top?: boolean | null;
+}
+
+interface UcContinue {
+  uccontinue?: string | null;
+}
+
+interface UcQuery {
+  usercontribs?: UcItem[];
+}
+
+interface UcError {
+  code?: string;
+  info?: string;
+}
+
+interface UcEnvelope {
+  query?: UcQuery;
+  continue?: UcContinue;
+  error?: UcError;
+}
+
 /** 远端阅读列表 */
 export class WpRemoteList {
   id: string = '';
@@ -223,6 +273,71 @@ export class WpWiki {
       return WpWiki.explainCode(err[1], raw);
     }
     return '';
+  }
+
+  // ── 我的贡献（usercontribs，只读）───────────────────────────
+  /** 当前账号在本站的编辑记录，按时间倒序；cont 传上一页返回的续查串 */
+  static async contributions(limit: number, cont: string): Promise<WpContribResult> {
+    const res: WpContribResult = new WpContribResult();
+    if (!WpAuth.signedIn()) {
+      res.error = '先登录才能查看贡献记录';
+      return res;
+    }
+    const user: string = WpAuth.user.length > 0 ? WpAuth.user : WpAuth.account;
+    if (user.length === 0) {
+      res.error = '读不到当前账号，请退出后重新登录';
+      return res;
+    }
+    let params: string = 'action=query&format=json&formatversion=2&list=usercontribs' +
+      '&ucuser=' + encodeURIComponent(user) +
+      '&uclimit=' + limit.toString() +
+      '&ucprop=title%7Ctimestamp%7Ccomment%7Csize%7Csizediff%7Cids%7Cflags';
+    if (cont.length > 0) {
+      params += '&uccontinue=' + encodeURIComponent(cont);
+    }
+    const raw: string = await WpAuth.apiGet(params);
+    if (raw.length === 0) {
+      res.error = '没有收到服务器响应，检查一下网络后再刷新';
+      return res;
+    }
+    try {
+      const env: UcEnvelope = JSON.parse(raw) as UcEnvelope;
+      if (env.error !== undefined && env.error !== null) {
+        const code: string = env.error.code !== undefined ? env.error.code : 'unknown';
+        res.error = '读取贡献记录失败：' + code;
+        return res;
+      }
+      const next: string | null | undefined = env.continue !== undefined && env.continue !== null
+        ? env.continue.uccontinue : undefined;
+      if (typeof next === 'string' && next.length > 0) {
+        res.cont = next;
+      }
+      const list: UcItem[] | undefined = env.query?.usercontribs;
+      if (list === undefined) {
+        return res;
+      }
+      for (let i = 0; i < list.length; i++) {
+        const one: UcItem | undefined = list[i];
+        if (one === undefined) {
+          continue;
+        }
+        const c: WpContribution = new WpContribution();
+        c.title = typeof one.title === 'string' ? one.title : '';
+        c.timestamp = typeof one.timestamp === 'string' ? one.timestamp : '';
+        const parsed: number = Date.parse(c.timestamp);
+        c.ts = Number.isNaN(parsed) ? 0 : parsed;
+        c.comment = typeof one.comment === 'string' ? one.comment : '';
+        c.sizediff = typeof one.sizediff === 'number' ? one.sizediff : 0;
+        c.revid = typeof one.revid === 'number' ? one.revid : 0;
+        c.parentid = typeof one.parentid === 'number' ? one.parentid : 0;
+        c.minor = one.minor === true;
+        c.top = one.top === true;
+        res.items.push(c);
+      }
+    } catch (err) {
+      res.error = '贡献记录解析失败，请稍后重试';
+    }
+    return res;
   }
 
   // ── 阅读列表同步（ReadingLists 扩展）────────────────────────
