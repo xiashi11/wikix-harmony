@@ -52,6 +52,7 @@ struct MainPage {
   /** 双击当前页签回顶：上一次点在同一页签的时间与序号 */
   private lastTapTime: number = 0;
   private lastTapIndex: number = -1;
+  private searchFocusTimer: number = -1;
   /** 双击派发总线：普通对象，点对点调页面回调，不触发任何重绘 */
   private topBus: WpTopBus = new WpTopBus();
   /** 双击页面上方标题栏回顶：上一次点标题栏的时间 */
@@ -305,29 +306,45 @@ struct MainPage {
     .justifyContent(FlexAlign.Center)
     .onClick(() => {
       if (this.activeTab === index) {
-        // 已经在这个页签上：只有双击才回顶，单击什么都不做，避免误触打断阅读
+        if (index === 2) {
+          // 搜索页单击搜索图标：直接弹出搜索框并聚焦；其他页双击搜索时第二次点击也走这里
+          WpHaptic.tap();
+          if (this.searchFocusTimer >= 0) {
+            clearTimeout(this.searchFocusTimer);
+          }
+          this.searchFocusTimer = setTimeout(() => {
+            this.searchFocusTimer = -1;
+            if (this.activeTab === 2) {
+              this.topBus.fireLate(2);
+            }
+          }, 160);
+          this.lastTapTime = 0;
+          this.lastTapIndex = -1;
+          return;
+        }
+        // 已经在这个页签上：只有双击才触发快捷动作，单击不打断阅读
         const now: number = Date.now();
         if (this.lastTapIndex === index && now - this.lastTapTime < 400) {
           WpHaptic.tap();
           WpScroll.reset();
-          // 双击页签：回顶，并触发该页签的附加动作（探索刷新 / 搜索弹键盘）
+          // 双击页签：回顶，并触发该页签的附加动作（探索刷新）
           this.topBus.fireTab(index);
           this.lastTapTime = 0;
           this.lastTapIndex = -1;
-          if (index === 2) {
-            // 搜索页此时已经在前台，等一帧让焦点系统就绪再把光标放进输入框
-            setTimeout(() => {
-              this.topBus.fireLate(2);
-            }, 150);
-          }
         } else {
           this.lastTapTime = now;
           this.lastTapIndex = index;
         }
         return;
       }
-      this.lastTapTime = 0;
-      this.lastTapIndex = -1;
+      // 从其他页签双击「搜索」：记住第一次点击，切到搜索页后的第二次点击要接续成双击
+      if (index === 2) {
+        this.lastTapTime = Date.now();
+        this.lastTapIndex = 2;
+      } else {
+        this.lastTapTime = 0;
+        this.lastTapIndex = -1;
+      }
       WpHaptic.tap();
       // 切页签先复位滚动收放状态，避免上一页的隐藏态带到新页
       WpScroll.reset();

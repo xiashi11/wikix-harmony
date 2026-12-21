@@ -29,8 +29,8 @@ export struct WpSearchTab {
   /** 首页搜索框回车带过来的关键词 */
   @StorageLink('wpSearchSeed') @Watch('onSeedArrived') seed: string = '';
   @State keyword: string = '';
-  /** 双击搜索页签时翻一下，让搜索框拿到焦点 */
-  @State wantFocus: boolean = false;
+  /** 双击搜索页签时递增，用新 key 重建 Search 并把焦点交给输入框 */
+  @State searchFocusRev: number = 0;
   @State mode: string = 'idle';
   @State suggestions: WpQueryPage[] = [];
   @State results: WpQueryPage[] = [];
@@ -52,13 +52,21 @@ export struct WpSearchTab {
     }
   }
 
-  /** 要焦点必须等切页真正结束：在「切页完成」回调里直接 requestFocus */
-  private focusInput(): void {
+  /** 把焦点交给搜索框（等输入框挂好后再调用） */
+  private requestSearchFocus(): void {
     try {
       this.getUIContext().getFocusController().activate(true);
       this.getUIContext().getFocusController().requestFocus('wpSearchInput');
     } catch (e) {
     }
+  }
+
+  /** 双击搜索页签：回顶并弹出输入框 */
+  private focusInput(): void {
+    this.searchFocusRev = this.searchFocusRev + 1;
+    setTimeout(() => {
+      this.requestSearchFocus();
+    }, 80);
   }
 
   aboutToAppear(): void {
@@ -280,7 +288,11 @@ export struct WpSearchTab {
     Search({ value: $$this.keyword, placeholder: '搜索维基百科' })
       .id('wpSearchInput')
       .key('wpSearchInput')
-      .defaultFocus(autoFocus)
+      .onAppear(() => {
+        if (autoFocus) {
+          this.requestSearchFocus();
+        }
+      })
       .layoutWeight(1)
       .height(46)
       .backgroundColor($r('sys.color.comp_background_tertiary'))
@@ -303,11 +315,10 @@ export struct WpSearchTab {
   searchBar() {
     Column() {
       Row({ space: 8 }) {
-        // 换 key 强制重建搜索框，defaultFocus 才会在重建时重新生效；
-        // 这样双击「搜索」页签能真的把光标放进输入框（requestFocus 对 Search 无效）
-        ForEach([this.wantFocus ? 1 : 0], (n: number) => {
-          this.searchField(n === 1)
-        }, (n: number) => 'searchField_' + n.toString())
+        // 换 key 强制重建搜索框，搜索框挂载后在 onAppear 里请求焦点并弹出键盘
+        ForEach([this.searchFocusRev], (rev: number) => {
+          this.searchField(rev > 0)
+        }, (rev: number) => 'searchField_' + rev.toString())
         this.micButton()
       }
       .width('100%')
