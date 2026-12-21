@@ -2135,11 +2135,11 @@ export struct WpExploreTab {
               .scrollBar(BarState.Off)
               .edgeEffect(EdgeEffect.Spring)
               .onScroll((xOffset: number, yOffset: number) => {
-                // onDidScroll 的 scrollOffset 在本机恒 0，这里用增量自己累计
-                this.scrollAcc = Math.max(0, this.scrollAcc + yOffset);
+                // 与其他一级页统一：读真实绝对偏移，失败时才退回增量累计
+                this.scrollAcc = WpScroll.readOffset(this.mainScroller, this.scrollAcc + yOffset);
                 // 滚起来就把系统标题栏换成实心，否则正文会从栏下穿过叠字
                 WpScroll.headSolid(this.scrollAcc > 6);
-                WpScroll.onScroll(this.scrollAcc, yOffset);
+                WpScroll.observe(this.scrollAcc);
                 const t: number = Math.min(1, this.scrollAcc / 84);
                 if (Math.abs(t - this.headT) > 0.008) {
                   this.headT = t;

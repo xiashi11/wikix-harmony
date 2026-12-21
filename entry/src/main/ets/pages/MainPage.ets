@@ -144,6 +144,11 @@ struct MainPage {
     this.syncTabBar();
   }
 
+  /** 从后台/外部浏览器回到一级页时，底栏必须回到可见态，不能沿用离开前的收起状态 */
+  onPageShow(): void {
+    WpScroll.reset();
+  }
+
   /** 详情页关闭后把底栏放回来（底栏可能因为上滑被收起过） */
   onDetailOpenChanged(): void {
     if (!this.detailOpen) {
@@ -261,6 +266,7 @@ struct MainPage {
     if (this.lastHeadTap > 0 && now - this.lastHeadTap < 400) {
       this.lastHeadTap = 0;
       WpHaptic.tap();
+      WpScroll.reset();
       this.topBus.fireBar(this.activeTab);
       return;
     }
@@ -303,6 +309,7 @@ struct MainPage {
         const now: number = Date.now();
         if (this.lastTapIndex === index && now - this.lastTapTime < 400) {
           WpHaptic.tap();
+          WpScroll.reset();
           // 双击页签：回顶，并触发该页签的附加动作（探索刷新 / 搜索弹键盘）
           this.topBus.fireTab(index);
           this.lastTapTime = 0;
@@ -322,6 +329,8 @@ struct MainPage {
       this.lastTapTime = 0;
       this.lastTapIndex = -1;
       WpHaptic.tap();
+      // 切页签先复位滚动收放状态，避免上一页的隐藏态带到新页
+      WpScroll.reset();
       this.getUIContext().animateTo({ duration: WpMotion.base, curve: WpMotion.spring }, () => {
         this.activeTab = index;
       });

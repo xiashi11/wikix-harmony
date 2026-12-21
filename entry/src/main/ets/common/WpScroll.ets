@@ -79,6 +79,22 @@ export class WpScroll {
     WpScroll.setHidden(false);
   }
 
+  /**
+   * 统一读取 Scroll 的真实绝对偏移，供所有一级页共用。
+   * 个别机型 currentOffset 偶尔返回 0，此时退回调用方累计的 fallback。
+   */
+  static readOffset(scroller: Scroller, fallback: number): number {
+    let y: number = fallback;
+    try {
+      const cur: number = scroller.currentOffset().yOffset;
+      if (cur !== 0 || Math.abs(fallback) < 1) {
+        y = cur;
+      }
+    } catch (e) {
+    }
+    return Math.max(0, y);
+  }
+
   /** 只有绝对偏移的滚动容器（List）用这个；切页签/切子视图时 reset */
   static observe(offset: number): void {
     const delta: number = WpScroll.lastOffset < 0 ? 0 : offset - WpScroll.lastOffset;

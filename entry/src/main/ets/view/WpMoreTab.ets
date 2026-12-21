@@ -271,10 +271,11 @@ export struct WpMoreTab {
     .edgeEffect(EdgeEffect.Spring)
     .backgroundColor($r('sys.color.background_primary'))
     .onScroll((xOffset: number, yOffset: number) => {
+      // 与其他一级页统一：读取真实绝对偏移，避免自累计在回弹/程序滚动后漂移
+      this.scrollAcc = WpScroll.readOffset(this.mainScroller, this.scrollAcc + yOffset);
       // 系统沉浸材质在模拟器上不采样栏下内容，滚起来就把标题栏换成实心，别和正文叠字
-      this.scrollAcc = Math.max(0, this.scrollAcc + yOffset);
       WpScroll.headSolid(this.scrollAcc > 6);
-      WpScroll.onScroll(this.scrollAcc, yOffset);
+      WpScroll.observe(this.scrollAcc);
     })
   }
 }
