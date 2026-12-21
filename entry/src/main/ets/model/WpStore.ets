@@ -12,6 +12,30 @@ const WP_DEFAULT_LIST_ID: string = 'default';
 const WP_BLOCKED_KEY: string = 'blockedSeeds';
 const WP_READ_KEY: string = 'readSeeds';
 
+/** 官方 Android 阅读列表导出格式（readingListsV1）：WikiX 与官方客户端可互相导入 */
+interface WpExportPage {
+  title: string;
+  lang: string;
+  ns: number;
+}
+
+interface WpExportList {
+  name: string;
+  description: string;
+  pages: WpExportPage[];
+}
+
+interface WpExportContents {
+  readingListsV1: WpExportList[];
+}
+
+/** 阅读列表导入结果 */
+export class WpListImportResult {
+  lists: number = 0;
+  entries: number = 0;
+  error: string = '';
+}
+
 /** 维基百科本地状态：语言 / 外观 / 阅读列表 / 历史 / 离线正文 / 标签页 */
 export class WpStore {
   private static prefs: preferences.Preferences | null = null;
@@ -1038,6 +1062,124 @@ export class WpStore {
       }
     }
     return null;
+  }
+
+  /** 导出为官方 Android readingListsV1 JSON；listIds 为空时导出全部列表 */
+  static exportListsJson(listIds: string[]): string {
+    const lists: WpExportList[] = [];
+    for (let i = 0; i < WpStore.savedLists.length; i++) {
+      const list: WpSavedList = WpStore.savedLists[i];
+      if (listIds.length > 0 && listIds.indexOf(list.id) < 0) {
+        continue;
+      }
+      const pages: WpExportPage[] = [];
+      for (let j = 0; j < list.entries.length; j++) {
+        const e: WpSavedEntry = list.entries[j];
+        if (e.title.length === 0) {
+          continue;
+        }
+        pages.push({ title: e.title, lang: e.lang, ns: 0 });
+      }
+      lists.push({ name: list.name, description: '', pages: pages });
+    }
+    const out: WpExportContents = { readingListsV1: lists };
+    return JSON.stringify(out);
+  }
+
+  /**
+   * 导入官方 Android readingListsV1 JSON（兼容 WikiX 导出）。
+   * 同名列表合并去重，不存在的列表新建；条目只保留 lang/title，正文按需联网读取。
+   */
+  static async importListsJson(raw: string): Promise<WpListImportResult> {
+    const result: WpListImportResult = new WpListImportResult();
+    const text: string = raw.trim();
+    if (text.length === 0) {
+      result.error = '文件是空的';
+      return result;
+    }
+    let env: Record<string, Object>;
+    try {
+      env = JSON.parse(text) as Record<string, Object>;
+    } catch (err) {
+      result.error = '不是有效的 JSON 文件';
+      return result;
+    }
+    const box: Object | undefined = env['readingListsV1'] !== undefined ? env['readingListsV1'] : env['lists'];
+    if (box === undefined || box === null || !Array.isArray(box)) {
+      result.error = '没有找到 readingListsV1 阅读列表数据';
+      return result;
+    }
+    const arr: Object[] = box as Object[];
+    WpStore.foldListAliases();
+    let changed: boolean = false;
+    for (let i = 0; i < arr.length; i++) {
+      const one: Record<string, Object> = arr[i] as Record<string, Object>;
+      const nameObj: Object | undefined = one['name'];
+      let name: string = nameObj !== undefined && nameObj !== null ? nameObj as string : '';
+      name = name.trim();
+      if (name.length === 0) {
+        name = '导入列表 ' + (i + 1).toString();
+      }
+      let target: WpSavedList | null = null;
+      for (let k = 0; k < WpStore.savedLists.length; k++) {
+        if (WpStore.savedLists[k].name === name) {
+          target = WpStore.savedLists[k];
+          break;
+        }
+      }
+      if (target === null) {
+        target = {
+          id: 'list_' + Date.now().toString() + '_' + Math.floor(Math.random() * 100000).toString() + '_' + i.toString(),
+          name: name,
+          createdAt: Date.now(),
+          entries: []
+        };
+        WpStore.savedLists.push(target);
+        result.lists = result.lists + 1;
+        changed = true;
+      }
+      const pagesObj: Object | undefined = one['pages'];
+      if (pagesObj === undefined || pagesObj === null || !Array.isArray(pagesObj)) {
+        continue;
+      }
+      const pages: Object[] = pagesObj as Object[];
+      for (let p = 0; p < pages.length; p++) {
+        const pg: Record<string, Object> = pages[p] as Record<string, Object>;
+        const tObj: Object | undefined = pg['title'];
+        const lObj: Object | undefined = pg['lang'];
+        let title: string = tObj !== undefined && tObj !== null ? tObj as string : '';
+        title = title.trim();
+        let lang: string = lObj !== undefined && lObj !== null ? lObj as string : 'zh';
+        lang = lang.trim().length > 0 ? lang.trim() : 'zh';
+        if (title.length === 0) {
+          continue;
+        }
+        let dup: boolean = false;
+        for (let q = 0; q < target.entries.length; q++) {
+          if (target.entries[q].title === title && target.entries[q].lang === lang) {
+            dup = true;
+            break;
+          }
+        }
+        if (dup) {
+          continue;
+        }
+        target.entries.push({
+          title: title,
+          lang: lang,
+          description: '',
+          thumb: '',
+          savedAt: Date.now(),
+          offlinePath: WpStore.offlinePathOf(lang, title)
+        });
+        result.entries = result.entries + 1;
+        changed = true;
+      }
+    }
+    if (changed) {
+      await WpStore.persistLists();
+    }
+    return result;
   }
 
   static totalSaved(): number {

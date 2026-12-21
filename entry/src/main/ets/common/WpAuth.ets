@@ -446,6 +446,12 @@ export class WpAuth {
     return token;
   }
 
+  /** rollback 操作要的专用令牌（和 csrf 不是同一个） */
+  static async rollbackToken(): Promise<string> {
+    const raw: string = await WpAuth.apiGet('action=query&meta=tokens&type=rollback&format=json&formatversion=2');
+    return WpAuth.field(raw, 'rollbacktoken');
+  }
+
   /** 机器人密码的生成入口（系统浏览器打开），登录页给用户一键过去 */
   static botPasswordUrl(): string {
     return WpAuth.base() + '/wiki/Special:BotPasswords';

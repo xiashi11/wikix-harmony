@@ -275,6 +275,154 @@ export class WpWiki {
     return r.success ? '' : (r.error.length > 0 ? r.error : '保存失败');
   }
 
+  /** 回复已有话题：section=<parse 返回的 index> 只在该节末尾追加正文与签名 */
+  static async replyTopic(lang: string, title: string, sectionIndex: string, body: string): Promise<string> {
+    if (!WpAuth.signedIn()) {
+      return '先登录才能发言';
+    }
+    const idx: string = sectionIndex.trim();
+    const text: string = body.trim();
+    if (idx.length === 0) {
+      return '先选一个要回复的话题';
+    }
+    if (text.length === 0) {
+      return '回复内容不能为空';
+    }
+    const token: string = await WpAuth.csrf();
+    if (token.length === 0) {
+      return '取不到编辑令牌，请重新登录';
+    }
+    const form: string = 'action=edit&format=json&formatversion=2&assert=user' +
+      '&title=' + encodeURIComponent(WpWiki.talkTitle(title)) +
+      '&section=' + encodeURIComponent(idx) +
+      '&appendtext=' + encodeURIComponent('\n' + text + ' ~~~~') +
+      '&summary=' + encodeURIComponent('回复讨论（WikiX）') +
+      '&token=' + encodeURIComponent(token);
+    const r: WpEditResult = await WpWiki.finishEdit(lang, form);
+    return r.success ? '' : (r.error.length > 0 ? r.error : '保存失败');
+  }
+
+  // ── 编辑历史操作：感谢 / 撤销 / 回退 ───────────────────────────
+  private static async actionError(lang: string, raw: string): Promise<string> {
+    let code: string = '';
+    let info: string = '';
+    try {
+      const env: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
+      const box: Object | undefined = env['error'];
+      if (box !== undefined && box !== null) {
+        const err: Record<string, Object> = box as Record<string, Object>;
+        code = err['code'] !== undefined ? err['code'] as string : '';
+        info = err['info'] !== undefined ? err['info'] as string : '';
+      }
+    } catch (err) {
+      code = '';
+      info = '';
+    }
+    if (code === 'thank-self-thank') {
+      return '不能感谢自己的编辑';
+    }
+    if (code === 'thank-already-thanked') {
+      return '已经感谢过这次编辑';
+    }
+    if (code.indexOf('thank-anon') >= 0) {
+      return '匿名用户的编辑不能感谢';
+    }
+    if (code === 'permissiondenied' || code === 'rollback-permission-denied') {
+      return '当前账号没有这个权限（回退需要回退员或管理员权限）';
+    }
+    if (code === 'alreadyrolled') {
+      return '这条编辑已经被回退过了';
+    }
+    if (code.length > 0) {
+      return await WpWiki.explainCode(lang, code, info);
+    }
+    if (info.length > 0) {
+      return WpWiki.plainHtml(info);
+    }
+    return '';
+  }
+
+  /** 感谢一次编辑（action=thank&source=diff） */
+  static async thank(lang: string, revid: number): Promise<string> {
+    if (!WpAuth.signedIn()) {
+      return '先登录才能感谢作者';
+    }
+    const token: string = await WpAuth.csrf();
+    if (token.length === 0) {
+      return '取不到编辑令牌，请重新登录';
+    }
+    const form: string = 'action=thank&format=json&formatversion=2&assert=user' +
+      '&revid=' + revid.toString() +
+      '&source=diff' +
+      '&token=' + encodeURIComponent(token);
+    const raw: string = await WpAuth.apiPost(form);
+    if (raw.length === 0) {
+      return '没有收到服务器响应，请检查网络或代理';
+    }
+    const err: string = await WpWiki.actionError(lang, raw);
+    if (err.length > 0) {
+      return err;
+    }
+    if (raw.indexOf('"result":"Success"') >= 0 || raw.indexOf('"result": "Success"') >= 0) {
+      return '';
+    }
+    return '感谢失败：服务器返回了无法识别的结果';
+  }
+
+  /** 撤销一次编辑：undo=该版本，undoafter=它的上一版，由 MediaWiki 生成还原编辑 */
+  static async undo(lang: string, title: string, revid: number, parentid: number): Promise<string> {
+    if (!WpAuth.signedIn()) {
+      return '先登录才能撤销编辑';
+    }
+    if (parentid <= 0) {
+      return '找不到上一版，无法撤销这次编辑';
+    }
+    const token: string = await WpAuth.csrf();
+    if (token.length === 0) {
+      return '取不到编辑令牌，请重新登录';
+    }
+    const form: string = 'action=edit&format=json&formatversion=2&assert=user' +
+      '&title=' + encodeURIComponent(title) +
+      '&undo=' + revid.toString() +
+      '&undoafter=' + parentid.toString() +
+      '&summary=' + encodeURIComponent('撤销 #' + revid.toString() + ' 的编辑（WikiX）') +
+      '&watchlist=nochange' +
+      '&token=' + encodeURIComponent(token);
+    const r: WpEditResult = await WpWiki.finishEdit(lang, form);
+    return r.success ? '' : (r.error.length > 0 ? r.error : '撤销失败');
+  }
+
+  /** 回退某位用户从最新版往前的连续编辑（action=rollback，需要回退权限与 rollback 令牌） */
+  static async rollback(lang: string, title: string, user: string): Promise<string> {
+    if (!WpAuth.signedIn()) {
+      return '先登录才能回退编辑';
+    }
+    if (user.trim().length === 0) {
+      return '这条修订没有作者信息，无法回退';
+    }
+    const token: string = await WpAuth.rollbackToken();
+    if (token.length === 0) {
+      return '取不到回退令牌，请重新登录';
+    }
+    const form: string = 'action=rollback&format=json&formatversion=2&assert=user' +
+      '&title=' + encodeURIComponent(title) +
+      '&user=' + encodeURIComponent(user) +
+      '&summary=' + encodeURIComponent('回退 ' + user + ' 的编辑（WikiX）') +
+      '&token=' + encodeURIComponent(token);
+    const raw: string = await WpAuth.apiPost(form);
+    if (raw.length === 0) {
+      return '没有收到服务器响应，请检查网络或代理';
+    }
+    const err: string = await WpWiki.actionError(lang, raw);
+    if (err.length > 0) {
+      return err;
+    }
+    if (raw.indexOf('"rollback"') >= 0) {
+      return '';
+    }
+    return '回退失败：服务器返回了无法识别的结果';
+  }
+
   // ── 编辑 ──────────────────────────────────────────────────
   /** 把 HTML 片段转成可读纯文本（编辑提示、防滥用过滤器说明用） */
   static plainHtml(html: string): string {

@@ -2,6 +2,8 @@ import { WpNav, WpDiffParam } from '../common/WpNav';
 import { WpBackButton } from '../common/WpIcon';
 import { wpImmersiveMaterial } from '../common/WpGlass';
 import { WpApi } from '../model/WpApi';
+import { WpWiki } from '../model/WpWiki';
+import { WpRevision } from '../model/WpModels';
 
 /** 一段行内 diff：kind 0=原文 1=删除 2=新增 */
 class DiffSeg {
@@ -42,6 +44,10 @@ export struct WpDiffPage {
   @State lines: DiffLine[] = [];
   @State loading: boolean = true;
   @State failed: string = '';
+  /** 目标版本的作者与父版本：感谢/撤销/回退要用 */
+  @State meta: WpRevision | null = null;
+  @State acting: boolean = false;
+  @State actMsg: string = '';
   private lang: string = 'zh';
   private title: string = '';
   private fromRev: number = 0;
@@ -58,6 +64,109 @@ export struct WpDiffPage {
       this.toRev = param.toRev;
     }
     this.load();
+    this.loadMeta();
+  }
+
+  private async loadMeta(): Promise<void> {
+    this.meta = await WpApi.revision(this.lang, this.toRev);
+  }
+
+  private toast(message: string): void {
+    this.getUIContext().getPromptAction().showToast({ message: message });
+  }
+
+  private async doThank(): Promise<void> {
+    if (this.acting) {
+      return;
+    }
+    this.acting = true;
+    this.actMsg = '正在发送感谢…';
+    const err: string = await WpWiki.thank(this.lang, this.toRev);
+    this.acting = false;
+    if (err.length > 0) {
+      this.actMsg = err;
+      return;
+    }
+    this.actMsg = '';
+    this.toast('已感谢 ' + (this.meta !== null && (this.meta.user ?? '').length > 0 ? this.meta.user ?? '' : '作者'));
+  }
+
+  private confirmUndo(): void {
+    if (this.acting || this.meta === null) {
+      return;
+    }
+    const author: string = this.meta.user ?? '该用户';
+    this.getUIContext().showAlertDialog({
+      title: '撤销这次编辑',
+      message: '将撤销 ' + author + ' 的 #' + this.toRev.toString() + ' 修订，并生成一条新的还原编辑。',
+      primaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '撤销',
+        fontColor: '#C9302C',
+        action: () => {
+          this.doUndo();
+        }
+      }
+    });
+  }
+
+  private async doUndo(): Promise<void> {
+    if (this.meta === null) {
+      return;
+    }
+    this.acting = true;
+    this.actMsg = '正在撤销…';
+    const err: string = await WpWiki.undo(this.lang, this.title, this.toRev, this.meta.parentid ?? 0);
+    this.acting = false;
+    if (err.length > 0) {
+      this.actMsg = err;
+      return;
+    }
+    this.actMsg = '';
+    this.toast('已撤销这次编辑');
+  }
+
+  private confirmRollback(): void {
+    if (this.acting || this.meta === null) {
+      return;
+    }
+    const author: string = this.meta.user ?? '';
+    this.getUIContext().showAlertDialog({
+      title: '回退连续编辑',
+      message: '将回退 ' + author + ' 最近连续的编辑（需要回退权限）。',
+      primaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '回退',
+        fontColor: '#C9302C',
+        action: () => {
+          this.doRollback();
+        }
+      }
+    });
+  }
+
+  private async doRollback(): Promise<void> {
+    if (this.meta === null) {
+      return;
+    }
+    this.acting = true;
+    this.actMsg = '正在回退…';
+    const err: string = await WpWiki.rollback(this.lang, this.title, this.meta.user ?? '');
+    this.acting = false;
+    if (err.length > 0) {
+      this.actMsg = err;
+      return;
+    }
+    this.actMsg = '';
+    this.toast('已回退 ' + (this.meta.user ?? '') + ' 的编辑');
   }
 
   private async load(): Promise<void> {
@@ -303,6 +412,67 @@ export struct WpDiffPage {
           .align(Alignment.Top)
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
+        }
+
+        if (this.meta !== null) {
+          Column({ space: 6 }) {
+            Row({ space: 8 }) {
+              Column({ space: 1 }) {
+                Text('新版本 #' + this.toRev.toString())
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('sys.color.font_primary'))
+                Text((this.meta.user ?? '') + (this.meta.anon === true ? '（未注册）' : ''))
+                  .fontSize(11)
+                  .fontColor($r('sys.color.font_secondary'))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+
+              Text('感谢')
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.wp_brand'))
+                .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                .onClick(() => {
+                  this.doThank();
+                })
+              if ((this.meta.parentid ?? 0) > 0) {
+                Text('撤销')
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#C9302C')
+                  .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+                  .onClick(() => {
+                    this.confirmUndo();
+                  })
+              }
+              Text('回退')
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#C9302C')
+                .padding({ left: 8, right: 4, top: 8, bottom: 8 })
+                .onClick(() => {
+                  this.confirmRollback();
+                })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            if (this.actMsg.length > 0) {
+              Text(this.actMsg)
+                .fontSize(12)
+                .lineHeight(18)
+                .fontColor($r('sys.color.font_secondary'))
+                .width('100%')
+            }
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 10, bottom: 8 })
+          .backgroundColor($r('sys.color.comp_background_list_card'))
+          .border({ width: { top: 0.5 }, color: $r('sys.color.comp_divider') })
         }
 
         Column().height(this.bottomInset)

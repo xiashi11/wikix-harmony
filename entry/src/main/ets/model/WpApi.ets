@@ -497,6 +497,28 @@ export class WpApi {
     }
   }
 
+  /** 按 revid 取单条修订（差异页需要作者与父版本做感谢/撤销/回退） */
+  static async revision(lang: string, revid: number): Promise<WpRevision | null> {
+    const url: string = WpApi.baseUrl(lang) + '/w/api.php?action=query&format=json&formatversion=2' +
+      '&prop=revisions&revids=' + revid.toString() +
+      '&rvprop=ids|timestamp|user|comment|size|flags';
+    const raw: string = await WpHttp.getText(url);
+    if (raw.length === 0) {
+      return null;
+    }
+    try {
+      const env: WpRevisionEnvelope = JSON.parse(raw) as WpRevisionEnvelope;
+      const pages = env.query?.pages;
+      if (pages === undefined || pages.length === 0) {
+        return null;
+      }
+      const revs: WpRevision[] = pages[0].revisions ?? [];
+      return revs.length > 0 ? revs[0] : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
   /** 两版对比：服务端直接给 diff 片段，行内带 <ins>/<del>，前端只包一层样式 */
   static async compare(lang: string, fromRev: number, toRev: number): Promise<string> {
     const url: string = WpApi.baseUrl(lang) + '/w/api.php?action=compare&format=json&formatversion=2' +

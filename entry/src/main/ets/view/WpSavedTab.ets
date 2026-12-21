@@ -1,7 +1,7 @@
 import { WpScroll } from '../common/WpScroll';
 import { WpTopBus } from '../common/WpTopBus';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { WpStore } from '../model/WpStore';
+import { WpStore, WpListImportResult } from '../model/WpStore';
 import { WpApi } from '../model/WpApi';
 import { WpRecList } from '../model/WpRecList';
 import {
@@ -17,6 +17,9 @@ import { WpAuth } from '../common/WpAuth';
 import { WpWiki } from '../model/WpWiki';
 import { promptAction } from '@kit.ArkUI';
 import { WpHaptic } from '../common/WpMotion';
+import { fileIo, picker } from '@kit.CoreFileKit';
+import { common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
 
 @CustomDialog
 struct WpNewListDialog {
@@ -156,6 +159,7 @@ export struct WpSavedTab {
   @State hits: WpSavedEntry[] = [];
   @StorageProp('wpAuthUser') authUser: string = '';
   @State syncing: boolean = false;
+  @State importing: boolean = false;
   @State pullRefreshing: boolean = false;
   @State sortMode: string = 'default';
   @State recEnabled: boolean = true;
@@ -224,6 +228,46 @@ export struct WpSavedTab {
     try {
       this.hitScroll.scrollEdge(Edge.Top);
     } catch (e) {
+    }
+  }
+
+  /** 从系统文件选择器挑一个 JSON（官方 readingListsV1 或 WikiX 导出）并导入合并 */
+  private async importLists(): Promise<void> {
+    if (this.importing) {
+      return;
+    }
+    this.importing = true;
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const opts = new picker.DocumentSelectOptions();
+      opts.maxSelectNumber = 1;
+      opts.fileSuffixFilters = ['JSON|.json'];
+      const uris: string[] = await new picker.DocumentViewPicker(ctx).select(opts);
+      if (uris.length === 0) {
+        this.importing = false;
+        return;
+      }
+      const file = fileIo.openSync(uris[0], fileIo.OpenMode.READ_ONLY);
+      const size: number = fileIo.statSync(file.fd).size;
+      const buf: ArrayBuffer = new ArrayBuffer(size);
+      fileIo.readSync(file.fd, buf);
+      fileIo.closeSync(file.fd);
+      const raw: string = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf));
+      const result: WpListImportResult = await WpStore.importListsJson(raw);
+      this.importing = false;
+      if (result.error.length > 0) {
+        promptAction.showToast({ message: result.error });
+        return;
+      }
+      this.viewTab = 'collection';
+      this.refresh();
+      WpHaptic.tap();
+      promptAction.showToast({
+        message: '已导入 ' + result.lists.toString() + ' 个列表，新增 ' + result.entries.toString() + ' 条'
+      });
+    } catch (err) {
+      this.importing = false;
+      promptAction.showToast({ message: '未导入（已取消或文件无法读取）' });
     }
   }
 
@@ -940,6 +984,15 @@ export struct WpSavedTab {
                 .onClick(() => {
                   this.dialog.open();
                 })
+              Text(this.importing ? '导入中…' : '导入阅读列表')
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.wp_brand'))
+                .height(40)
+                .padding({ left: 18, right: 18 })
+                .onClick(() => {
+                  this.importLists();
+                })
             }
             .width('100%')
             .padding({ left: 28, right: 28, top: 10, bottom: 30 })
@@ -967,6 +1020,14 @@ export struct WpSavedTab {
                     this.syncNow();
                   })
               }
+              Text(this.importing ? '导入中…' : '导入')
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.importing ? $r('sys.color.font_tertiary') : $r('app.color.wp_brand'))
+                .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+                .onClick(() => {
+                  this.importLists();
+                })
               Text('＋ 新建')
                 .fontSize(13)
                 .fontWeight(FontWeight.Medium)

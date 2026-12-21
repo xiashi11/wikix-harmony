@@ -9,6 +9,17 @@ import { WpEmptyView } from '../components/WpCommon';
 import { WpBackButton, WpIcon } from '../common/WpIcon';
 import { uiMaterial } from '@kit.ArkUI';
 import { wpImmersiveMaterial } from '../common/WpGlass';
+import { fileIo, picker } from '@kit.CoreFileKit';
+import { common } from '@kit.AbilityKit';
+import { systemShare } from '@kit.ShareKit';
+import { uniformTypeDescriptor as utd } from '@kit.ArkData';
+import { util } from '@kit.ArkTS';
+
+interface WpShareListPayload {
+  list: Record<string, string[]>;
+  name: string;
+  description: string;
+}
 
 /** 批量离线时写到本地的快照结构，与条目页 saveOffline 写的一致 */
 interface WpBatchSnap {
@@ -149,6 +160,91 @@ export struct WpSavedListPage {
     this.showMenu = true;
   }
 
+  private safeName(name: string): string {
+    const cleaned: string = name.replace(/[\\/:*?"<>|]/g, '_').trim();
+    return cleaned.length > 0 ? cleaned.substring(0, 32) : '阅读列表';
+  }
+
+  /** 导出当前列表为官方 Android readingListsV1 JSON 文件（系统文件保存面板） */
+  private async exportList(): Promise<void> {
+    this.showMenu = false;
+    const param: WpListParam | null = this.param;
+    if (param === null) {
+      return;
+    }
+    const list: WpSavedList | null = WpStore.getList(param.listId);
+    if (list === null) {
+      return;
+    }
+    try {
+      const json: string = WpStore.exportListsJson([list.id]);
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const opts = new picker.DocumentSaveOptions();
+      opts.newFileNames = ['WikiX-' + this.safeName(list.name) + '.json'];
+      opts.fileSuffixChoices = ['JSON|.json'];
+      const uris: string[] = await new picker.DocumentViewPicker(ctx).save(opts);
+      if (uris.length === 0) {
+        return;
+      }
+      const file = fileIo.openSync(uris[0], fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      fileIo.writeSync(file.fd, json);
+      fileIo.closeSync(file.fd);
+      this.getUIContext().getPromptAction().showToast({ message: '已导出 JSON 文件' });
+    } catch (err) {
+      this.getUIContext().getPromptAction().showToast({ message: '未导出（已取消或保存失败）' });
+    }
+  }
+
+  /** 分享列表：生成官方 Special:ReadingLists?limport=... 链接，可被官方客户端接收 */
+  private shareList(): void {
+    this.showMenu = false;
+    const param: WpListParam | null = this.param;
+    if (param === null) {
+      return;
+    }
+    const list: WpSavedList | null = WpStore.getList(param.listId);
+    if (list === null) {
+      return;
+    }
+    if (list.entries.length === 0) {
+      this.getUIContext().getPromptAction().showToast({ message: '列表还是空的，先保存几条再分享' });
+      return;
+    }
+    try {
+      const grouped: Record<string, string[]> = {};
+      for (let i = 0; i < list.entries.length; i++) {
+        const e: WpSavedEntry = list.entries[i];
+        let arr: string[] | undefined = grouped[e.lang];
+        if (arr === undefined) {
+          arr = [];
+          grouped[e.lang] = arr;
+        }
+        if (arr.indexOf(e.title) < 0) {
+          arr.push(e.title);
+        }
+      }
+      const payload: WpShareListPayload = { list: grouped, name: list.name, description: '' };
+      const bytes: Uint8Array = new util.TextEncoder().encodeInto(JSON.stringify(payload));
+      const b64: string = new util.Base64Helper().encodeToStringSync(bytes);
+      const lang: string = list.entries[0].lang.length > 0 ? list.entries[0].lang : 'zh';
+      const url: string = WpApi.baseUrl(lang) + '/wiki/Special:ReadingLists?limport=' +
+        encodeURIComponent(b64) + '&wprov=rlsa1';
+      const text: string = '维基百科阅读列表「' + list.name + '」（' + list.entries.length.toString() + ' 篇）\n' + url;
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const data: systemShare.SharedData = new systemShare.SharedData({
+        utd: utd.UniformDataType.PLAIN_TEXT,
+        content: text
+      });
+      const controller: systemShare.ShareController = new systemShare.ShareController(data);
+      controller.show(ctx, {
+        previewMode: systemShare.SharePreviewMode.DETAIL,
+        selectionMode: systemShare.SelectionMode.SINGLE
+      });
+    } catch (err) {
+      this.getUIContext().getPromptAction().showToast({ message: '分享暂不可用' });
+    }
+  }
+
   /**
    * 整列表离线（官方 iOS 的「Download」按钮）：逐条拉 parse 结果写成离线快照。
    * 已经离线过的条目跳过，不重复下载。
@@ -260,6 +356,28 @@ export struct WpSavedListPage {
         .onClick(() => {
           this.showMenu = false;
           this.openRename();
+        })
+
+      Text('导出列表（JSON）')
+        .fontSize(15)
+        .fontColor($r('app.color.wp_brand'))
+        .width('100%')
+        .height(50)
+        .padding({ left: 20 })
+        .textAlign(TextAlign.Start)
+        .onClick(() => {
+          this.exportList();
+        })
+
+      Text('分享列表')
+        .fontSize(15)
+        .fontColor($r('app.color.wp_brand'))
+        .width('100%')
+        .height(50)
+        .padding({ left: 20 })
+        .textAlign(TextAlign.Start)
+        .onClick(() => {
+          this.shareList();
         })
 
       Text('全部下载离线')

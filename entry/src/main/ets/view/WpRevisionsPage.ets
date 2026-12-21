@@ -2,6 +2,7 @@ import { WpNav, WpFormat, WpPageParam } from '../common/WpNav';
 import { WpBackButton, WpIcon } from '../common/WpIcon';
 import { wpImmersiveMaterial } from '../common/WpGlass';
 import { WpApi } from '../model/WpApi';
+import { WpWiki } from '../model/WpWiki';
 import { WpRevision } from '../model/WpModels';
 import { WpHaptic } from '../common/WpMotion';
 
@@ -50,6 +51,15 @@ export struct WpRevisionsPage {
   @State query: string = '';
   /** 筛选：all / user / anon / bot，对齐官方「Search or filter edits」 */
   @State filter: string = 'all';
+  /** 单条修订的操作面板：感谢 / 撤销 / 回退 */
+  @State actionSheet: boolean = false;
+  @State actRevId: number = 0;
+  @State actParent: number = 0;
+  @State actUser: string = '';
+  @State actTime: string = '';
+  @State actLatest: boolean = false;
+  @State actBusy: boolean = false;
+  @State actMsg: string = '';
   private lang: string = 'zh';
   private title: string = '';
 
@@ -213,6 +223,212 @@ export struct WpRevisionsPage {
     }
     const older: WpRevision = this.rows[idx + 1].rev;
     WpNav.openDiff(this.lang, this.title, older.revid, revid);
+  }
+
+  private openActions(revid: number): void {
+    let row: WpRevRow | null = null;
+    let idx: number = -1;
+    for (let i = 0; i < this.rows.length; i++) {
+      if (this.rows[i].rev.revid === revid) {
+        row = this.rows[i];
+        idx = i;
+        break;
+      }
+    }
+    if (row === null) {
+      return;
+    }
+    const rev: WpRevision = row.rev;
+    this.actRevId = rev.revid;
+    this.actParent = rev.parentid ?? 0;
+    this.actUser = rev.user ?? '';
+    this.actTime = this.timeOf(rev.timestamp ?? '');
+    this.actLatest = idx === 0;
+    this.actBusy = false;
+    this.actMsg = '';
+    this.actionSheet = true;
+    WpHaptic.tap();
+  }
+
+  private selectedActRev(): number {
+    return this.selB !== 0 ? this.selB : this.selA;
+  }
+
+  private toast(message: string): void {
+    this.getUIContext().getPromptAction().showToast({ message: message });
+  }
+
+  private async doThank(): Promise<void> {
+    if (this.actBusy) {
+      return;
+    }
+    this.actBusy = true;
+    this.actMsg = '正在发送感谢…';
+    const err: string = await WpWiki.thank(this.lang, this.actRevId);
+    this.actBusy = false;
+    if (err.length > 0) {
+      this.actMsg = err;
+      return;
+    }
+    this.actionSheet = false;
+    this.toast('已感谢 ' + (this.actUser.length > 0 ? this.actUser : '作者'));
+  }
+
+  private confirmUndo(): void {
+    if (this.actBusy) {
+      return;
+    }
+    this.getUIContext().showAlertDialog({
+      title: '撤销这次编辑',
+      message: '将撤销 ' + (this.actUser.length > 0 ? this.actUser : '该用户') + ' 的 #' +
+        this.actRevId.toString() + ' 修订，并生成一条新的还原编辑。',
+      primaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '撤销',
+        fontColor: '#C9302C',
+        action: () => {
+          this.doUndo();
+        }
+      }
+    });
+  }
+
+  private async doUndo(): Promise<void> {
+    this.actBusy = true;
+    this.actMsg = '正在撤销…';
+    const err: string = await WpWiki.undo(this.lang, this.title, this.actRevId, this.actParent);
+    this.actBusy = false;
+    if (err.length > 0) {
+      this.actMsg = err;
+      return;
+    }
+    this.actionSheet = false;
+    this.selA = 0;
+    this.selB = 0;
+    this.toast('已撤销这次编辑');
+    await this.reload();
+  }
+
+  private confirmRollback(): void {
+    if (this.actBusy) {
+      return;
+    }
+    this.getUIContext().showAlertDialog({
+      title: '回退连续编辑',
+      message: '将回退 ' + this.actUser + ' 最近连续的编辑（需要回退权限）。',
+      primaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '回退',
+        fontColor: '#C9302C',
+        action: () => {
+          this.doRollback();
+        }
+      }
+    });
+  }
+
+  private async doRollback(): Promise<void> {
+    this.actBusy = true;
+    this.actMsg = '正在回退…';
+    const err: string = await WpWiki.rollback(this.lang, this.title, this.actUser);
+    this.actBusy = false;
+    if (err.length > 0) {
+      this.actMsg = err;
+      return;
+    }
+    this.actionSheet = false;
+    this.selA = 0;
+    this.selB = 0;
+    this.toast('已回退 ' + this.actUser + ' 的编辑');
+    await this.reload();
+  }
+
+  @Builder
+  actionSheetView() {
+    Column() {
+      Column({ space: 3 }) {
+        Text('版本操作')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('sys.color.font_primary'))
+        Text('#' + this.actRevId.toString() + ' · ' + this.actUser + ' · ' + this.actTime)
+          .fontSize(12)
+          .fontColor($r('sys.color.font_secondary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding({ left: 20, right: 56, top: 12, bottom: 10 })
+
+      Text('感谢作者')
+        .fontSize(15)
+        .fontColor($r('app.color.wp_brand'))
+        .width('100%')
+        .height(50)
+        .padding({ left: 20 })
+        .textAlign(TextAlign.Start)
+        .opacity(this.actBusy ? 0.4 : 1)
+        .onClick(() => {
+          this.doThank();
+        })
+      if (this.actParent > 0) {
+        Text('撤销这次编辑')
+          .fontSize(15)
+          .fontColor('#C9302C')
+          .width('100%')
+          .height(50)
+          .padding({ left: 20 })
+          .textAlign(TextAlign.Start)
+          .opacity(this.actBusy ? 0.4 : 1)
+          .onClick(() => {
+            this.confirmUndo();
+          })
+      }
+      if (this.actLatest) {
+        Text('回退 ' + this.actUser + ' 的连续编辑')
+          .fontSize(15)
+          .fontColor('#C9302C')
+          .width('100%')
+          .height(50)
+          .padding({ left: 20 })
+          .textAlign(TextAlign.Start)
+          .opacity(this.actBusy ? 0.4 : 1)
+          .onClick(() => {
+            this.confirmRollback();
+          })
+      }
+      if (this.actMsg.length > 0) {
+        Text(this.actMsg)
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+          .padding({ left: 20, right: 20, top: 6, bottom: 8 })
+      }
+      Text('取消')
+        .fontSize(15)
+        .fontColor($r('sys.color.font_secondary'))
+        .width('100%')
+        .height(50)
+        .textAlign(TextAlign.Center)
+        .border({ width: { top: 0.5 }, color: $r('sys.color.comp_divider') })
+        .onClick(() => {
+          if (!this.actBusy) {
+            this.actionSheet = false;
+          }
+        })
+    }
+    .width('100%')
+    .padding({ bottom: this.bottomInset + 8 })
   }
 
   @Builder
@@ -386,29 +602,40 @@ export struct WpRevisionsPage {
   actionBar() {
     Row({ space: 12 }) {
       Column({ space: 2 }) {
-        Text(this.selB === 0 ? '再选一个版本' : '两个版本已选')
+        Text(this.selB === 0 ? '已选 1 个版本' : '两个版本已选')
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('sys.color.font_primary'))
-        Text('点行选中 · 长按和上一版对比')
+        Text(this.selB === 0 ? '点「操作」可感谢 / 撤销 / 回退' : '点「对比」查看两版差异')
           .fontSize(11)
           .fontColor($r('sys.color.font_secondary'))
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
 
-      Button('对比')
+      Button('操作')
         .height(38)
         .fontSize(14)
-        .fontColor($r('app.color.wp_on_brand'))
-        .backgroundColor($r('app.color.wp_brand'))
+        .fontColor($r('app.color.wp_brand'))
+        .backgroundColor($r('sys.color.comp_background_tertiary'))
         .borderRadius(19)
-        .padding({ left: 22, right: 22 })
-        .enabled(this.selB !== 0)
-        .opacity(this.selB !== 0 ? 1 : 0.4)
+        .padding({ left: 16, right: 16 })
         .onClick(() => {
-          this.compare();
+          this.openActions(this.selectedActRev());
         })
+
+      if (this.selB !== 0) {
+        Button('对比')
+          .height(38)
+          .fontSize(14)
+          .fontColor($r('app.color.wp_on_brand'))
+          .backgroundColor($r('app.color.wp_brand'))
+          .borderRadius(19)
+          .padding({ left: 16, right: 16 })
+          .onClick(() => {
+            this.compare();
+          })
+      }
     }
     .width('100%')
     .padding({ left: 18, right: 12, top: 10, bottom: 10 })
@@ -524,6 +751,15 @@ export struct WpRevisionsPage {
       systemMaterial: wpImmersiveMaterial(this.material)
     })
     .hideBackButton(true)
+    .bindSheet($$this.actionSheet, this.actionSheetView(), {
+      height: SheetSize.FIT_CONTENT,
+      dragBar: true,
+      showClose: true,
+      onDisappear: () => {
+        this.actionSheet = false;
+        this.actMsg = '';
+      }
+    })
     .onShown(() => {
       AppStorage.setOrCreate('wpDetailOpen', true);
     })
