@@ -143,7 +143,7 @@ export struct WpSavedTab {
   @StorageLink('wpRecRev') @Watch('onSavedChanged') recRev: number = 0;
   /** 标题栏搜索按钮开合 Saved 页内搜索框 */
   @StorageProp('wpSavedSearchOpen') @Watch('onSearchOpenChanged') searchOpen: boolean = false;
-  private listsScroll: Scroller = new Scroller();
+  listsScroll: Scroller = new Scroller();
   private hitScroll: Scroller = new Scroller();
   topBus: WpTopBus = new WpTopBus();
 

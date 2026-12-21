@@ -163,6 +163,28 @@ export function wpImmersiveMaterial(material: string): uiMaterial.ImmersiveMater
   return new uiMaterial.ImmersiveMaterial(opts);
 }
 
+/**
+ * 搜索框专用通透材质：materialColor 全透明，不叠纯色底，直接让系统液态玻璃读背后的内容。
+ * 不支持沉浸材质或强度关到 0 时返回 undefined，调用方退回普通半透明底。
+ */
+export function wpSearchMaterial(material: string): uiMaterial.ImmersiveMaterial | undefined {
+  if (!wpImmersiveSupported() || wpGlassStrength() <= 0) {
+    return undefined;
+  }
+  const level: string = wpComputeLevel();
+  const opts: uiMaterial.ImmersiveOptions = {
+    style: wpImmersiveStyle(material),
+    materialColor: '#00000000',
+    colorInvert: wpSmartInvert(),
+    interactive: true,
+    applyShadow: true
+  };
+  if (level !== 'SMOOTH') {
+    opts.lightEffect = { color: wpLightColor() };
+  }
+  return new uiMaterial.ImmersiveMaterial(opts);
+}
+
 /** 分面实际档位：own 为 auto 时取全局 */
 export function wpSurfaceLevel(own: string, globalLevel: string): string {
   return own === '' || own === 'auto' ? globalLevel : own;

@@ -45,7 +45,7 @@ export struct WpHistoryTab {
   @State catReady: boolean = false;
   private catKey: string = '';
   /** 主列表滚动容器：双击底栏「活动」页签时回顶 */
-  private mainScroller: Scroller = new Scroller();
+  mainScroller: Scroller = new Scroller();
   /** 双击派发由主页面注入 */
   topBus: WpTopBus = new WpTopBus();
 

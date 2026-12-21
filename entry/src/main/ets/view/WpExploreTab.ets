@@ -1,5 +1,6 @@
 import { WpScroll } from '../common/WpScroll';
 import { WpTopBus } from '../common/WpTopBus';
+import { wpSearchMaterial, wpSurfaceLevel } from '../common/WpGlass';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { wpDecodeText } from '../common/WpWikiDoc';
 import { WpApi } from '../model/WpApi';
@@ -86,13 +87,17 @@ export struct WpExploreTab {
   @StorageProp('wpVariant') @Watch('onVariantChanged') variant: string = 'zh-cn';
   @StorageProp('wpTopInset') topInset: number = 0;
   @StorageProp('wpBottomInset') bottomInset: number = 0;
+  @StorageProp('wpMaterial') material: string = 'standard';
+  @StorageProp('wpMatHeader') matHeader: string = 'auto';
+  @StorageProp('wpGlassStrength') glassStrength: number = 70;
+  @StorageProp('wpDark') dark: boolean = false;
   @StorageLink('wpHistoryRev') historyRev: number = 0;
   /** 探索页分区顺序与隐藏项：设置页「探索页内容」里改，首页据此排序 */
   @StorageProp('wpExploreOrder') @Watch('onLayoutChanged') exploreOrder: string = 'featured,news,onthisday,picture,mostread';
   @StorageProp('wpExploreHidden') @Watch('onLayoutChanged') exploreHidden: string = '';
   @State loading: boolean = true;
   /** 主滚动容器：双击底栏「探索」页签时用它回到顶部 */
-  private mainScroller: Scroller = new Scroller();
+  mainScroller: Scroller = new Scroller();
   /** 双击派发由主页面注入，普通成员，不参与状态刷新 */
   topBus: WpTopBus = new WpTopBus();
   @State failed: boolean = false;
@@ -1096,31 +1101,45 @@ export struct WpExploreTab {
     .alignItems(VerticalAlign.Center)
   }
 
-  /** 首页搜索框：原地就能打字，回车交给父组件切到搜索页出结果 */
+  /** 搜索框是否启用系统通透玻璃：不支持或强度归零时退回普通底色 */
+  private searchGlassOn(): boolean {
+    return this.glassStrength > 0;
+  }
+
+  /** 首页搜索框：外层挂系统通透玻璃，内层 Search 自身透明，原地就能打字，回车交给父组件切到搜索页出结果 */
   @Builder
   searchEntry() {
-    Search({ value: $$this.quickQuery, placeholder: '搜索维基百科' })
-      .width('100%')
-      .height(44)
-      .margin({ top: 12 })
-      .backgroundColor($r('sys.color.comp_background_tertiary'))
-      .placeholderColor($r('sys.color.font_tertiary'))
-      .placeholderFont({ size: 14 })
-      .textFont({ size: 14 })
-      .fontColor($r('sys.color.font_primary'))
-      .caretStyle({ color: $r('app.color.wp_brand') })
-      .searchButton('搜索')
-      .onChange((value: string) => {
-        this.quickQuery = value;
-      })
-      .onSubmit((value: string) => {
-        const q: string = value.trim();
-        if (q.length === 0) {
-          return;
-        }
-        this.quickQuery = '';
-        this.onSubmitSearch(q);
-      })
+    Stack() {
+      Search({ value: $$this.quickQuery, placeholder: '搜索维基百科' })
+        .width('100%')
+        .height(44)
+        .backgroundColor(Color.Transparent)
+        .placeholderColor($r('sys.color.font_tertiary'))
+        .placeholderFont({ size: 14 })
+        .textFont({ size: 14 })
+        .fontColor($r('sys.color.font_primary'))
+        .caretStyle({ color: $r('app.color.wp_brand') })
+        .searchButton('搜索')
+        .onChange((value: string) => {
+          this.quickQuery = value;
+        })
+        .onSubmit((value: string) => {
+          const q: string = value.trim();
+          if (q.length === 0) {
+            return;
+          }
+          this.quickQuery = '';
+          this.onSubmitSearch(q);
+        })
+    }
+    .width('100%')
+    .height(44)
+    .margin({ top: 12 })
+    .borderRadius(22)
+    .backgroundColor(this.searchGlassOn() ? Color.Transparent : $r('sys.color.comp_background_tertiary'))
+    .backgroundBlurStyle(this.searchGlassOn() ? BlurStyle.NONE : BlurStyle.COMPONENT_THIN)
+    .systemMaterial(this.searchGlassOn() ? wpSearchMaterial(wpSurfaceLevel(this.matHeader, this.material)) : undefined)
+    .border({ width: 0.5, color: this.dark ? '#33FFFFFF' : '#18000000' })
   }
 
   @Builder

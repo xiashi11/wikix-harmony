@@ -6,8 +6,17 @@ import { WpMotion, WpHaptic } from '../common/WpMotion';
 import { WpFont } from '../common/WpFont';
 import { WpScroll } from '../common/WpScroll';
 import { WpTopBus } from '../common/WpTopBus';
-import { wpImmersiveSupported, wpImmersiveStyle, wpImmersiveMaterial, wpSurfaceMaterial, wpSurfaceLevel, wpBarMask } from '../common/WpGlass';
-import { uiMaterial } from '@kit.ArkUI';
+import { wpImmersiveSupported, wpImmersiveStyle, wpImmersiveMaterial, wpSurfaceMaterial, wpSurfaceLevel, wpBarMask, wpComputeLevel } from '../common/WpGlass';
+import { uiMaterial, LengthMetrics } from '@kit.ArkUI';
+import {
+  HdsNavigation,
+  HdsNavigationTitleMode,
+  ScrollEffectType as HdsScrollEffectType,
+  BlurStrategy,
+  hdsMaterial,
+  TitleBarStyleOptions,
+  DividerShowType
+} from '@kit.UIDesignKit';
 import { WpIcon } from '../common/WpIcon';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { WpExploreTab } from '../view/WpExploreTab';
@@ -107,6 +116,12 @@ struct MainPage {
   private stackSearch: NavPathStack = new NavPathStack();
   private stackHistory: NavPathStack = new NavPathStack();
   private stackMore: NavPathStack = new NavPathStack();
+  /** 一级页主滚动容器交给 HdsNavigation 驱动标题栏液态玻璃 */
+  private exploreScroller: Scroller = new Scroller();
+  private savedScroller: Scroller = new Scroller();
+  private searchScroller: Scroller = new Scroller();
+  private historyScroller: Scroller = new Scroller();
+  private moreScroller: Scroller = new Scroller();
   private tabsController: TabsController = new TabsController();
   private labels: string[] = ['探索', '保存', '搜索', '活动', '更多'];
 
@@ -493,14 +508,74 @@ struct MainPage {
     return $r('sys.color.background_primary');
   }
 
+  /** 当前设置档位 → HDS 系统材质算力档（只读设备能力，不强行拔高档位） */
+  private hdsMaterialLevel(): hdsMaterial.MaterialLevel {
+    const level: string = wpComputeLevel();
+    if (level === 'EXQUISITE') {
+      return hdsMaterial.MaterialLevel.EXQUISITE;
+    }
+    if (level === 'SMOOTH') {
+      return hdsMaterial.MaterialLevel.SMOOTH;
+    }
+    return hdsMaterial.MaterialLevel.GENTLE;
+  }
+
+  /** 当前设备是否支持 HDS 沉浸材质，不支持时退到系统自适应策略 */
+  private hdsMaterialType(): hdsMaterial.MaterialType {
+    if (this.glassStrength <= 0) {
+      return hdsMaterial.MaterialType.NONE;
+    }
+    try {
+      const types: hdsMaterial.MaterialType[] = hdsMaterial.getSystemMaterialTypes();
+      if (types.includes(hdsMaterial.MaterialType.IMMERSIVE)) {
+        return hdsMaterial.MaterialType.IMMERSIVE;
+      }
+    } catch (e) {
+    }
+    return hdsMaterial.MaterialType.ADAPTIVE;
+  }
+
   /**
-   * 标题栏底色：常态实心。
-   * 之前按滚动状态在透明/实心间切换，但返回已滚动过的页面时不会补发滚动事件，
-   * 恢复成透明就又把第一组内容压在标题下面。一级页背景本身就是纯色，栏实心与
-   * 透明在视觉上只差一层采样，索性常驻 pageBg()，从根上断掉叠字。
+   * 一级页标题栏统一材质：借用轻启安装器同款 HdsNavigation 方案——
+   * 静止时透明，内容滚到状态栏下方时由系统合成沉浸渐变模糊 + 液态玻璃，
+   * 不用自绘模糊条，也不再用整块不透明底色压住内容。
    */
-  private headBg(): ResourceColor {
-    return this.pageBg();
+  private tabTitleStyle(): TitleBarStyleOptions {
+    const on: boolean = this.immersiveOn && this.glassStrength > 0;
+    return {
+      blurStrategy: BlurStrategy.ENABLE,
+      scrollEffectOpts: {
+        enableScrollEffect: true,
+        enableRefreshOffsetChange: false,
+        scrollEffectType: on ? HdsScrollEffectType.IMMERSIVE_GRADIENT_BLUR : HdsScrollEffectType.GRADIENT_BLUR,
+        blurEffectiveStartOffset: LengthMetrics.vp(0),
+        blurEffectiveEndOffset: LengthMetrics.vp(48)
+      },
+      originalStyle: { backgroundStyle: { backgroundColor: Color.Transparent } },
+      scrollEffectStyle: {
+        backgroundStyle: {
+          backgroundColor: this.titleScrollBg(),
+          blurRadius: 32,
+          maskExtraHeight: 16
+        }
+      },
+      systemMaterialEffect: {
+        materialType: this.hdsMaterialType(),
+        materialLevel: this.hdsMaterialLevel()
+      }
+    };
+  }
+
+  private statusBarTextColor(): string {
+    return (this.dark || this.blackTheme) ? '#FFFFFF' : '#000000';
+  }
+
+  /** 标题栏滚动后玻璃的下层压色：留一点透明度让内容透成液态水印，同时托住标题文字不叠字 */
+  private titleScrollBg(): string {
+    if (this.blackTheme) {
+      return '#D9000000';
+    }
+    return this.dark ? '#D9121214' : '#D9F7F7F7';
   }
 
   /** 一级页系统标题栏：每个 Tab 各挂一条 Navigation，材质由系统沉浸光感合成（STACK 让内容从栏下穿过） */
@@ -563,7 +638,6 @@ struct MainPage {
     .height(56 + this.topInset)
     .padding({ top: this.topInset, left: 16, right: 12 })
     .alignItems(VerticalAlign.Center)
-    .backgroundColor(this.headBg())
     .onClick(() => {
       this.headDoubleTapped();
     })
@@ -634,7 +708,6 @@ struct MainPage {
     .height(56 + this.topInset)
     .padding({ top: this.topInset, left: 16, right: 10 })
     .alignItems(VerticalAlign.Center)
-    .backgroundColor(this.headBg())
     .onClick(() => {
       this.headDoubleTapped();
     })
@@ -657,7 +730,6 @@ struct MainPage {
     .width('100%')
     .height(56 + this.topInset)
     .padding({ top: this.topInset, left: 16, right: 16 })
-    .backgroundColor(this.headBg())
     .onClick(() => {
       this.headDoubleTapped();
     })
@@ -711,7 +783,6 @@ struct MainPage {
     .height(56 + this.topInset)
     .padding({ top: this.topInset, left: 16, right: 10 })
     .alignItems(VerticalAlign.Center)
-    .backgroundColor(this.headBg())
     .onClick(() => {
       this.headDoubleTapped();
     })
@@ -734,7 +805,6 @@ struct MainPage {
     .width('100%')
     .height(56 + this.topInset)
     .padding({ top: this.topInset, left: 16, right: 16 })
-    .backgroundColor(this.headBg())
     .onClick(() => {
       this.headDoubleTapped();
     })
@@ -800,119 +870,135 @@ struct MainPage {
       Stack({ alignContent: Alignment.Bottom }) {
         Tabs({ barPosition: BarPosition.End, controller: this.tabsController }) {
           TabContent() {
-            Navigation(this.stackExplore) {
-              NavDestination() {
-                WpExploreTab({
-                  topBus: this.topBus,
-                  onOpenSearch: () => {
-                    this.tabsController.changeIndex(2);
-                  },
-                  onSubmitSearch: (q: string) => {
-                    AppStorage.setOrCreate('wpSearchSeed', q);
-                    this.tabsController.changeIndex(2);
-                  }
-                })
-              }
-              .title(this.tabHeaderExplore(), {
-                barStyle: BarStyle.STACK,
-                scrollEffectOptions: { scrollEffectType: ScrollEffectType.GRADUAL_BLUR },
-      systemMaterial: wpSurfaceMaterial(this.matHeader, this.materialLevel)
+            HdsNavigation(this.stackExplore) {
+              WpExploreTab({
+                topBus: this.topBus,
+                mainScroller: this.exploreScroller,
+                onOpenSearch: () => {
+                  this.tabsController.changeIndex(2);
+                },
+                onSubmitSearch: (q: string) => {
+                  AppStorage.setOrCreate('wpSearchSeed', q);
+                  this.tabsController.changeIndex(2);
+                }
               })
-              .hideBackButton(true)
-              .backgroundColor(this.pageBg())
             }
-            .hideTitleBar(true)
-            .hideToolBar(true)
+            .titleBar({
+              style: this.tabTitleStyle(),
+              avoidLayoutSafeArea: true,
+              content: {
+                stackBuilder: () => this.tabHeaderExplore(),
+                divider: { showType: DividerShowType.OFF }
+              }
+            })
+            .titleMode(HdsNavigationTitleMode.MINI)
+            .hideBackButton(true)
             .mode(NavigationMode.Stack)
             .navDestination(this.pageMap)
+            .bindToScrollable([this.exploreScroller])
+            .systemBarStyle({ statusBarContentColor: this.statusBarTextColor() },
+              { statusBarContentColor: this.statusBarTextColor() })
+            .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP])
             .width('100%')
             .height('100%')
           }
           .tabBar(this.emptyTabBar())
 
           TabContent() {
-            Navigation(this.stackSaved) {
-              NavDestination() {
-                WpSavedTab({ topBus: this.topBus })
-              }
-              .title(this.tabHeaderSaved(), {
-                barStyle: BarStyle.STACK,
-                scrollEffectOptions: { scrollEffectType: ScrollEffectType.GRADUAL_BLUR },
-      systemMaterial: wpSurfaceMaterial(this.matHeader, this.materialLevel)
-              })
-              .hideBackButton(true)
-              .backgroundColor(this.pageBg())
+            HdsNavigation(this.stackSaved) {
+              WpSavedTab({ topBus: this.topBus, listsScroll: this.savedScroller })
             }
-            .hideTitleBar(true)
-            .hideToolBar(true)
+            .titleBar({
+              style: this.tabTitleStyle(),
+              avoidLayoutSafeArea: true,
+              content: {
+                stackBuilder: () => this.tabHeaderSaved(),
+                divider: { showType: DividerShowType.OFF }
+              }
+            })
+            .titleMode(HdsNavigationTitleMode.MINI)
+            .hideBackButton(true)
             .mode(NavigationMode.Stack)
             .navDestination(this.pageMap)
+            .bindToScrollable([this.savedScroller])
+            .systemBarStyle({ statusBarContentColor: this.statusBarTextColor() },
+              { statusBarContentColor: this.statusBarTextColor() })
+            .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP])
             .width('100%')
             .height('100%')
           }
           .tabBar(this.emptyTabBar())
 
           TabContent() {
-            Navigation(this.stackSearch) {
-              NavDestination() {
-                WpSearchTab({ topBus: this.topBus })
-              }
-              .title(this.tabHeaderSearch(), {
-                barStyle: BarStyle.STACK,
-                scrollEffectOptions: { scrollEffectType: ScrollEffectType.GRADUAL_BLUR },
-      systemMaterial: wpSurfaceMaterial(this.matHeader, this.materialLevel)
-              })
-              .hideBackButton(true)
-              .backgroundColor(this.pageBg())
+            HdsNavigation(this.stackSearch) {
+              WpSearchTab({ topBus: this.topBus, resultsScroll: this.searchScroller })
             }
-            .hideTitleBar(true)
-            .hideToolBar(true)
+            .titleBar({
+              style: this.tabTitleStyle(),
+              avoidLayoutSafeArea: true,
+              content: {
+                stackBuilder: () => this.tabHeaderSearch(),
+                divider: { showType: DividerShowType.OFF }
+              }
+            })
+            .titleMode(HdsNavigationTitleMode.MINI)
+            .hideBackButton(true)
             .mode(NavigationMode.Stack)
             .navDestination(this.pageMap)
+            .bindToScrollable([this.searchScroller])
+            .systemBarStyle({ statusBarContentColor: this.statusBarTextColor() },
+              { statusBarContentColor: this.statusBarTextColor() })
+            .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP])
             .width('100%')
             .height('100%')
           }
           .tabBar(this.emptyTabBar())
 
           TabContent() {
-            Navigation(this.stackHistory) {
-              NavDestination() {
-                WpHistoryTab({ topBus: this.topBus })
-              }
-              .title(this.tabHeaderHistory(), {
-                barStyle: BarStyle.STACK,
-                scrollEffectOptions: { scrollEffectType: ScrollEffectType.GRADUAL_BLUR },
-      systemMaterial: wpSurfaceMaterial(this.matHeader, this.materialLevel)
-              })
-              .hideBackButton(true)
-              .backgroundColor(this.pageBg())
+            HdsNavigation(this.stackHistory) {
+              WpHistoryTab({ topBus: this.topBus, mainScroller: this.historyScroller })
             }
-            .hideTitleBar(true)
-            .hideToolBar(true)
+            .titleBar({
+              style: this.tabTitleStyle(),
+              avoidLayoutSafeArea: true,
+              content: {
+                stackBuilder: () => this.tabHeaderHistory(),
+                divider: { showType: DividerShowType.OFF }
+              }
+            })
+            .titleMode(HdsNavigationTitleMode.MINI)
+            .hideBackButton(true)
             .mode(NavigationMode.Stack)
             .navDestination(this.pageMap)
+            .bindToScrollable([this.historyScroller])
+            .systemBarStyle({ statusBarContentColor: this.statusBarTextColor() },
+              { statusBarContentColor: this.statusBarTextColor() })
+            .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP])
             .width('100%')
             .height('100%')
           }
           .tabBar(this.emptyTabBar())
 
           TabContent() {
-            Navigation(this.stackMore) {
-              NavDestination() {
-                WpMoreTab({ topBus: this.topBus })
-              }
-              .title(this.tabHeaderMore(), {
-                barStyle: BarStyle.STACK,
-                scrollEffectOptions: { scrollEffectType: ScrollEffectType.GRADUAL_BLUR },
-      systemMaterial: wpSurfaceMaterial(this.matHeader, this.materialLevel)
-              })
-              .hideBackButton(true)
-              .backgroundColor(this.pageBg())
+            HdsNavigation(this.stackMore) {
+              WpMoreTab({ topBus: this.topBus, mainScroller: this.moreScroller })
             }
-            .hideTitleBar(true)
-            .hideToolBar(true)
+            .titleBar({
+              style: this.tabTitleStyle(),
+              avoidLayoutSafeArea: true,
+              content: {
+                stackBuilder: () => this.tabHeaderMore(),
+                divider: { showType: DividerShowType.OFF }
+              }
+            })
+            .titleMode(HdsNavigationTitleMode.MINI)
+            .hideBackButton(true)
             .mode(NavigationMode.Stack)
             .navDestination(this.pageMap)
+            .bindToScrollable([this.moreScroller])
+            .systemBarStyle({ statusBarContentColor: this.statusBarTextColor() },
+              { statusBarContentColor: this.statusBarTextColor() })
+            .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP])
             .width('100%')
             .height('100%')
           }

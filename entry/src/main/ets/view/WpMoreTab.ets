@@ -22,7 +22,7 @@ export struct WpMoreTab {
   @StorageProp('wpAuthUser') authUser: string = '';
   @State pressedRow: string = '';
   /** 「更多」页主滚动：双击底栏「更多」页签时回顶 */
-  private mainScroller: Scroller = new Scroller();
+  mainScroller: Scroller = new Scroller();
   /** 累计滚动量：标题栏要不要换实心由它决定 */
   private scrollAcc: number = 0;
   /** 双击派发由主页面注入 */

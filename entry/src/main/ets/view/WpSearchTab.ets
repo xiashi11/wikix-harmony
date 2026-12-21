@@ -1,4 +1,5 @@
 import { WpScroll } from '../common/WpScroll';
+import { wpSearchMaterial, wpSurfaceLevel } from '../common/WpGlass';
 import { WpHz } from '../common/WpHz';
 import { WpTopBus } from '../common/WpTopBus';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -25,6 +26,10 @@ export struct WpSearchTab {
   @StorageProp('wpVariant') variant: string = 'zh-cn';
   @StorageProp('wpTopInset') topInset: number = 0;
   @StorageProp('wpBottomInset') bottomInset: number = 0;
+  @StorageProp('wpMaterial') material: string = 'standard';
+  @StorageProp('wpMatHeader') matHeader: string = 'auto';
+  @StorageProp('wpGlassStrength') glassStrength: number = 70;
+  @StorageProp('wpDark') dark: boolean = false;
   @StorageLink('wpQueryRev') queryRev: number = 0;
   /** 首页搜索框回车带过来的关键词 */
   @StorageLink('wpSearchSeed') @Watch('onSeedArrived') seed: string = '';
@@ -40,7 +45,7 @@ export struct WpSearchTab {
   @State listening: boolean = false;
   private timerId: number = -1;
   /** 搜索结果列表：双击底栏「搜索」页签时回顶 */
-  private resultsScroll: Scroller = new Scroller();
+  resultsScroll: Scroller = new Scroller();
   /** 双击派发由主页面注入 */
   topBus: WpTopBus = new WpTopBus();
 
@@ -283,32 +288,46 @@ export struct WpSearchTab {
     })
   }
 
+  /** 搜索框是否启用系统通透玻璃：不支持或强度归零时退回普通底色 */
+  private searchGlassOn(): boolean {
+    return this.glassStrength > 0;
+  }
+
   @Builder
   searchField(autoFocus: boolean) {
-    Search({ value: $$this.keyword, placeholder: '搜索维基百科' })
-      .id('wpSearchInput')
-      .key('wpSearchInput')
-      .onAppear(() => {
-        if (autoFocus) {
-          this.requestSearchFocus();
-        }
-      })
-      .layoutWeight(1)
-      .height(46)
-      .backgroundColor($r('sys.color.comp_background_tertiary'))
-      .placeholderColor($r('sys.color.font_tertiary'))
-      .placeholderFont({ size: 15 })
-      .fontColor($r('sys.color.font_primary'))
-      .textFont({ size: 15 })
-      .caretStyle({ color: $r('app.color.wp_brand') })
-      .searchButton('搜索')
-      .onChange((value: string) => {
-        this.onQueryChanged(value);
-      })
-      .onSubmit((value: string) => {
-        this.keyword = value;
-        this.submitSearch();
-      })
+    Stack() {
+      Search({ value: $$this.keyword, placeholder: '搜索维基百科' })
+        .id('wpSearchInput')
+        .key('wpSearchInput')
+        .onAppear(() => {
+          if (autoFocus) {
+            this.requestSearchFocus();
+          }
+        })
+        .width('100%')
+        .height(46)
+        .backgroundColor(Color.Transparent)
+        .placeholderColor($r('sys.color.font_tertiary'))
+        .placeholderFont({ size: 15 })
+        .fontColor($r('sys.color.font_primary'))
+        .textFont({ size: 15 })
+        .caretStyle({ color: $r('app.color.wp_brand') })
+        .searchButton('搜索')
+        .onChange((value: string) => {
+          this.onQueryChanged(value);
+        })
+        .onSubmit((value: string) => {
+          this.keyword = value;
+          this.submitSearch();
+        })
+    }
+    .layoutWeight(1)
+    .height(46)
+    .borderRadius(23)
+    .backgroundColor(this.searchGlassOn() ? Color.Transparent : $r('sys.color.comp_background_tertiary'))
+    .backgroundBlurStyle(this.searchGlassOn() ? BlurStyle.NONE : BlurStyle.COMPONENT_THIN)
+    .systemMaterial(this.searchGlassOn() ? wpSearchMaterial(wpSurfaceLevel(this.matHeader, this.material)) : undefined)
+    .border({ width: 0.5, color: this.dark ? '#33FFFFFF' : '#18000000' })
   }
 
   @Builder
