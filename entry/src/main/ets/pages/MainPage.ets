@@ -11,6 +11,8 @@ import { uiMaterial, LengthMetrics } from '@kit.ArkUI';
 import {
   HdsNavigation,
   HdsNavigationTitleMode,
+  HdsTabs,
+  HdsTabsController,
   ScrollEffectType as HdsScrollEffectType,
   BlurStrategy,
   hdsMaterial,
@@ -55,6 +57,24 @@ import { WpRecInterestsPage } from '../view/WpRecInterestsPage';
 struct MainPage {
   /** 只用于页签指示器样式，不驱动 Tabs 的 index（index 一变就是硬切、没有过渡） */
   @State activeTab: number = 0;
+  /** 底栏液态指示器：锚点索引 / 显示索引 / 拖动偏移 / 移动态 / 形变量 / 容器宽度 */
+  @State rootW: number = 360;
+  @State indIndex: number = 0;
+  @State indDisplay: number = 0;
+  @State indOffsetX: number = 0;
+  @State indMoving: boolean = false;
+  @State indNear: boolean = true;
+  @State indW: number = 92;
+  @State indH: number = 54;
+  private readonly indRestW: number = 92;
+  private readonly indRestH: number = 54;
+  private readonly indSidePad: number = 10;
+  private indTimer: number = -1;
+  private indLastOffset: number = 0;
+  private indVel: number = 0;
+  private indSmoothVel: number = 0;
+  private indDir: number = 0;
+  private indProgrammatic: boolean = false;
   /** 启动时的页签快照（仅用于 WpNav 绑定初始栈，不再作为 Tabs 的 index 参数，避免重建时被拉回首页签） */
   bootTab: number = 0;
   @State pressedTab: number = -1;
@@ -122,7 +142,7 @@ struct MainPage {
   private searchScroller: Scroller = new Scroller();
   private historyScroller: Scroller = new Scroller();
   private moreScroller: Scroller = new Scroller();
-  private tabsController: TabsController = new TabsController();
+  private tabsController: HdsTabsController = new HdsTabsController();
   private labels: string[] = ['探索', '保存', '搜索', '活动', '更多'];
 
   /** 语言胶囊文案，直接用本组件的状态，保证简/繁切换后立刻重绘 */
@@ -289,89 +309,358 @@ struct MainPage {
     this.lastHeadTap = now;
   }
 
-  /** 页签单项：图标 + 标签，配色与按压反馈沿用项目令牌（底板材质由系统悬浮页签提供） */
-  @Builder
-  tabItem(index: number, label: string, icon: string) {
-    Column({ space: 5 }) {
-      // 选中胶囊：系统底板之上再叠一枚品牌色药丸，保持项目原有的“液态指示器”观感
-      Stack({ alignContent: Alignment.Center }) {
-        Column()
-          .width(46)
-          .height(26)
-          .borderRadius(13)
-          .backgroundColor($r('app.color.wp_brand_soft'))
-          .opacity(this.activeTab === index ? 1 : 0)
-          .scale({ x: this.activeTab === index ? 1 : 0.72, y: this.activeTab === index ? 1 : 0.72 })
-          .animation({ duration: WpMotion.base, curve: WpMotion.spring })
-        WpIcon({
-          iconName: icon,
-          iconSize: 23,
-          iconColor: this.activeTab === index ? $r('app.color.wp_brand') : $r('sys.color.font_secondary')
-        })
-      }
-      .height(28)
-
-      Text(label)
-        .fontSize(WpFont.s(10.5))
-        .fontWeight(this.activeTab === index ? FontWeight.Medium : FontWeight.Normal)
-        .fontColor(this.activeTab === index ? $r('app.color.wp_brand') : $r('sys.color.font_tertiary'))
+  /** 页签对应的系统符号 */
+  private tabSymbol(index: number): Resource {
+    if (index === 1) {
+      return $r('sys.symbol.bookmark');
     }
-    .layoutWeight(1)
+    if (index === 2) {
+      return $r('sys.symbol.magnifyingglass');
+    }
+    if (index === 3) {
+      return $r('sys.symbol.clock');
+    }
+    if (index === 4) {
+      return $r('sys.symbol.line_3_horizontal');
+    }
+    return $r('sys.symbol.house');
+  }
+
+  /** 悬浮底栏自定义页签项：底板仍是 HdsTabs 系统沉浸材质，内容由应用层绘制，让上层液态指示器能正常接收触摸 */
+  @Builder
+  tabItem(index: number, label: string, symbol: Resource) {
+    Column({ space: 1 }) {
+      SymbolGlyph(symbol)
+        .fontSize(23)
+        .fontColor([this.activeTab === index && !this.immersiveOn ? $r('sys.color.icon_emphasize') : $r('sys.color.icon_primary')])
+        .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+      Text(label)
+        .fontSize(10)
+        .fontWeight(this.activeTab === index && !this.immersiveOn ? FontWeight.Medium : FontWeight.Regular)
+        .fontColor(this.activeTab === index && !this.immersiveOn ? $r('sys.color.font_emphasize') : $r('sys.color.font_primary'))
+    }
+    .width('100%')
     .height('100%')
     .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    // 沉浸模式下选中项由上层液态指示器呈现，底层隐藏避免透过玻璃重影
+    .opacity(this.activeTab === index && this.immersiveOn ? 0 : 1)
     .onClick(() => {
-      if (this.activeTab === index) {
-        if (index === 2) {
-          // 搜索页单击搜索图标：直接弹出搜索框并聚焦；其他页双击搜索时第二次点击也走这里
-          WpHaptic.tap();
-          if (this.searchFocusTimer >= 0) {
-            clearTimeout(this.searchFocusTimer);
-          }
-          this.searchFocusTimer = setTimeout(() => {
-            this.searchFocusTimer = -1;
-            if (this.activeTab === 2) {
-              this.topBus.fireLate(2);
-            }
-          }, 160);
-          this.lastTapTime = 0;
-          this.lastTapIndex = -1;
-          return;
-        }
-        // 已经在这个页签上：只有双击才触发快捷动作，单击不打断阅读
-        const now: number = Date.now();
-        if (this.lastTapIndex === index && now - this.lastTapTime < 400) {
-          WpHaptic.tap();
-          WpScroll.reset();
-          // 双击页签：回顶，并触发该页签的附加动作（探索刷新）
-          this.topBus.fireTab(index);
-          this.lastTapTime = 0;
-          this.lastTapIndex = -1;
-        } else {
-          this.lastTapTime = now;
-          this.lastTapIndex = index;
-        }
-        return;
+      this.onTabBarClick(index);
+      if (this.activeTab !== index) {
+        this.tabsController.changeIndex(index);
       }
-      // 从其他页签双击「搜索」：记住第一次点击，切到搜索页后的第二次点击要接续成双击
-      if (index === 2) {
-        this.lastTapTime = Date.now();
-        this.lastTapIndex = 2;
-      } else {
-        this.lastTapTime = 0;
-        this.lastTapIndex = -1;
-      }
-      WpHaptic.tap();
-      // 切页签先复位滚动收放状态，避免上一页的隐藏态带到新页
-      WpScroll.reset();
-      this.getUIContext().animateTo({ duration: WpMotion.base, curve: WpMotion.spring }, () => {
-        this.activeTab = index;
-      });
-      // 系统做法：页签切换交给 TabsController，由 Tabs 自己播过渡（时长取 animationDuration）。
-      // 注意不能靠改 Tabs 的 index 切页——index 一变就是硬切，这正是「更多」直接蹦出来的原因。
-      this.tabsController.changeIndex(index);
-      WpNav.bind(this.stackOf(index));
     })
-    .accessibilityText(label + (this.activeTab === index ? '，当前页面' : ''))
+  }
+
+  /** 已经停留在某个页签上时的点击动作：搜索单击唤起，其他页双击回顶 */
+  private handleActiveTabTap(index: number): void {
+    if (index === 2) {
+      // 搜索页单击搜索图标：直接弹出搜索框并聚焦；其他页双击搜索时第二次点击也走这里
+      WpHaptic.tap();
+      if (this.searchFocusTimer >= 0) {
+        clearTimeout(this.searchFocusTimer);
+      }
+      this.searchFocusTimer = setTimeout(() => {
+        this.searchFocusTimer = -1;
+        if (this.activeTab === 2) {
+          this.topBus.fireLate(2);
+        }
+      }, 160);
+      this.lastTapTime = 0;
+      this.lastTapIndex = -1;
+      return;
+    }
+    // 已经在这个页签上：只有双击才触发快捷动作，单击不打断阅读
+    const now: number = Date.now();
+    if (this.lastTapIndex === index && now - this.lastTapTime < 400) {
+      WpHaptic.tap();
+      WpScroll.reset();
+      this.topBus.fireTab(index);
+      this.lastTapTime = 0;
+      this.lastTapIndex = -1;
+    } else {
+      this.lastTapTime = now;
+      this.lastTapIndex = index;
+    }
+  }
+
+  /** 原生页签点击：当前页签再点触发快捷动作，其余交给 Tabs 自己切页（onChange 收口） */
+  private onTabBarClick(index: number): void {
+    if (this.activeTab === index) {
+      this.handleActiveTabTap(index);
+      return;
+    }
+    // 从其他页签双击「搜索」：记住第一次点击，切到搜索页后的第二次点击要接续成双击
+    if (index === 2) {
+      this.lastTapTime = Date.now();
+      this.lastTapIndex = 2;
+    } else {
+      this.lastTapTime = 0;
+      this.lastTapIndex = -1;
+    }
+    WpHaptic.tap();
+    // 切页签先复位滚动收放状态，避免上一页的隐藏态带到新页
+    WpScroll.reset();
+  }
+
+  // ==================== 液态玻璃指示器（系统 HdsTabs 浮岛） ====================
+
+  /** 悬浮底栏内左右留白与槽位宽度（vp） */
+  private barWidthVp(): number {
+    return Math.max(240, this.rootW - 28);
+  }
+
+  private slotWidthVp(): number {
+    return (this.barWidthVp() - this.indSidePad * 2) / 5;
+  }
+
+  /** 静止态指示器左边缘锚点（与底部页签图标中心严格对齐） */
+  private indicatorAnchorX(): number {
+    const idx: number = Math.max(0, Math.min(4, this.indIndex));
+    return this.indSidePad + idx * this.slotWidthVp() + (this.slotWidthVp() - this.indRestW) / 2;
+  }
+
+  private indicatorNearestIndex(): void {
+    const current: number = this.indicatorAnchorX() + this.indOffsetX + this.indRestW / 2;
+    let nearest: number = this.indIndex;
+    let best: number = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < 5; i++) {
+      const center: number = this.indSidePad + i * this.slotWidthVp() + this.slotWidthVp() / 2;
+      const d: number = Math.abs(current - center);
+      if (d < best) {
+        best = d;
+        nearest = i;
+      }
+    }
+    this.indNear = best <= 28;
+    this.indDisplay = nearest;
+  }
+
+  /** 切换页签：指示器先鼓成移动态，再弹簧滑到新锚点并回落静止态 */
+  private moveIndicatorTo(index: number): void {
+    if (this.indIndex === index) {
+      this.indDisplay = index;
+      return;
+    }
+    this.indMoving = true;
+    this.indNear = false;
+    this.getUIContext().animateTo({ duration: WpMotion.quick, curve: WpMotion.spring }, () => {
+      this.indW = 104;
+      this.indH = 64;
+    });
+    this.getUIContext().animateTo({ duration: 300, curve: WpMotion.spring }, () => {
+      this.indIndex = index;
+      this.indDisplay = index;
+      this.indOffsetX = 0;
+    });
+    if (this.indTimer >= 0) {
+      clearTimeout(this.indTimer);
+    }
+    this.indTimer = setTimeout(() => {
+      this.indTimer = -1;
+      this.indMoving = false;
+      this.indNear = true;
+      this.setIndicatorRest();
+    }, 330);
+  }
+
+  private setIndicatorRest(): void {
+    this.getUIContext().animateTo({ duration: WpMotion.quick, curve: WpMotion.spring }, () => {
+      this.indW = this.indRestW;
+      this.indH = this.indRestH;
+      this.indDisplay = this.indIndex;
+    });
+    this.indVel = 0;
+    this.indSmoothVel = 0;
+  }
+
+  private deformIndicator(rawVel: number): void {
+    this.indVel = rawVel;
+    this.indSmoothVel = this.indSmoothVel * 0.7 + rawVel * 0.3;
+    const abs: number = Math.abs(this.indSmoothVel);
+    if (abs < 0.1) {
+      this.indW = 104;
+      this.indH = 64;
+      return;
+    }
+    const norm: number = Math.min(abs / 25, 1);
+    const amount: number = Math.sqrt(norm) * 30;
+    const sameDir: boolean = this.indDir === 0 || (this.indSmoothVel > 0 ? 1 : -1) === this.indDir;
+    if (this.indDir === 0) {
+      this.indDir = this.indSmoothVel > 0 ? 1 : -1;
+    }
+    if (sameDir) {
+      this.indW = 104 + amount;
+      this.indH = Math.max(48, 64 - amount * 0.45);
+    } else {
+      this.indW = Math.max(72, 104 - amount * 0.5);
+      this.indH = 64 + amount;
+    }
+  }
+
+  private finishIndicatorDrag(): void {
+    const moved: number = Math.round(this.indOffsetX / this.slotWidthVp());
+    const next: number = Math.max(0, Math.min(4, this.indIndex + moved));
+    this.indMoving = false;
+    this.indNear = true;
+    if (next !== this.indIndex) {
+      this.indProgrammatic = true;
+      this.indMoving = true;
+      this.getUIContext().animateTo({ duration: 300, curve: WpMotion.spring }, () => {
+        this.indIndex = next;
+        this.indDisplay = next;
+        this.indOffsetX = 0;
+      });
+      if (this.indTimer >= 0) {
+        clearTimeout(this.indTimer);
+      }
+      this.indTimer = setTimeout(() => {
+        this.indTimer = -1;
+        this.indMoving = false;
+        this.indProgrammatic = false;
+        this.setIndicatorRest();
+        WpHaptic.tap();
+        this.tabsController.changeIndex(next);
+        this.activeTab = next;
+      }, 315);
+    } else {
+      this.getUIContext().animateTo({ duration: 220, curve: WpMotion.soft }, () => {
+        this.indOffsetX = 0;
+      });
+      if (this.indTimer >= 0) {
+        clearTimeout(this.indTimer);
+      }
+      this.indTimer = setTimeout(() => {
+        this.indTimer = -1;
+        this.setIndicatorRest();
+      }, 230);
+    }
+  }
+
+  /** 液态指示器内部内容：与底层选中页签同色同符号，拖动时远离锚点自动虚化 */
+  @Builder
+  indicatorContent() {
+    Column({ space: 1 }) {
+      SymbolGlyph(this.tabSymbol(this.indDisplay))
+        .fontSize(23)
+        .fontColor([$r('sys.color.icon_emphasize')])
+        .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+        .blur(this.indMoving && !this.indNear ? 16 : 0)
+        .animation({ duration: 240, curve: Curve.Smooth })
+      Text(this.labels[this.indDisplay])
+        .fontSize(10)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('sys.color.font_emphasize'))
+        .blur(this.indMoving && !this.indNear ? 16 : 0)
+        .animation({ duration: 240, curve: Curve.Smooth })
+    }
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  /** 液态玻璃指示器浮层：系统 HdsTabs 单页签 + 沉浸材质，随拖动形变、松手吸附 */
+  @Builder
+  liquidIndicatorLayer() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column({ space: 0 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          Row() {
+            HdsTabs() {
+              TabContent()
+                .tabBar(this.indicatorContent())
+            }
+            .barWidth(this.indW)
+            .barHeight(this.indH)
+            .barOverlap(true)
+            .barPosition(BarPosition.End)
+            .barFloatingStyle({
+              gradientMask: { maskColor: Color.Transparent },
+              barBottomMargin: 8,
+              systemMaterialEffect: {
+                materialType: this.hdsMaterialType(),
+                materialLevel: this.hdsMaterialLevel()
+              }
+            })
+            // 纯展示玻璃：连同内部页签节点整体退出触摸测试，避免吞掉外层气泡的点击/拖拽
+            .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
+          }
+          .hitTestBehavior(HitTestMode.None)
+          .size({ width: this.indW + 32, height: this.indH + 32 })
+          .padding(8)
+          .borderRadius(30)
+          // 静止态薄白遮罩：让系统材质气泡有清楚的玻璃体与边缘高光，移动时让位给光效
+          Row()
+            .width(this.indRestW)
+            .height(this.indRestH)
+            .borderRadius(30)
+            .backgroundColor(this.indMoving ? '#00FFFFFF' : '#33FFFFFF')
+            .animation({ curve: WpMotion.spring })
+            .hitTestBehavior(HitTestMode.None)
+        }
+        .width(this.indRestW)
+        .height(80)
+        .clip(false)
+        .borderRadius(30)
+        .hitTestBehavior(HitTestMode.Default)
+        .translate({ x: this.indOffsetX })
+        .position({ x: this.indicatorAnchorX(), y: -12 })
+        .animation({ curve: WpMotion.spring })
+        .onClick(() => {
+          this.handleActiveTabTap(this.indIndex);
+        })
+        .gesture(
+          PanGesture({ direction: PanDirection.Horizontal })
+            .onActionStart(() => {
+              this.indMoving = true;
+              this.indNear = true;
+              this.indOffsetX = 0;
+              this.indLastOffset = 0;
+              this.indVel = 0;
+              this.indSmoothVel = 0;
+              this.indDir = 0;
+              this.indDisplay = this.indIndex;
+              this.getUIContext().animateTo({ duration: WpMotion.quick, curve: WpMotion.spring }, () => {
+                this.indW = 104;
+                this.indH = 64;
+              });
+            })
+            .onActionUpdate((event: GestureEvent) => {
+              const v: number = event.offsetX - this.indLastOffset;
+              this.indLastOffset = event.offsetX;
+              this.deformIndicator(v);
+              if ((this.indIndex === 0 && event.offsetX < 0) || (this.indIndex === 4 && event.offsetX > 0)) {
+                this.indOffsetX = event.offsetX * 0.3;
+              } else {
+                this.indOffsetX = event.offsetX;
+              }
+              this.indicatorNearestIndex();
+            })
+            .onActionEnd(() => {
+              this.finishIndicatorDrag();
+            })
+        )
+      }
+      .width(this.barWidthVp())
+      .height(56)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+      .clip(false)
+      .margin({ bottom: this.bottomInset + 10 })
+      .translate({ y: this.barHidden() ? 96 : 0 })
+      .opacity(this.barHidden() ? 0 : 1)
+      .enabled(!this.barHidden())
+      .hitTestBehavior(HitTestMode.None)
+      .animation({
+        duration: this.barHidden() ? WpMotion.base : WpMotion.quick,
+        curve: this.barHidden() ? WpMotion.soft : WpMotion.spring
+      })
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.None)
   }
 
   @Builder
@@ -579,15 +868,7 @@ struct MainPage {
   }
 
   /** 一级页系统标题栏：每个 Tab 各挂一条 Navigation，材质由系统沉浸光感合成（STACK 让内容从栏下穿过） */
-  /** 页签条只保留系统浮岛底板，内容由叠加的 Row 渲染：Tabs 的 tabBar 是构建时快照，点它会触发内部重建把索引弹回 0 */
-  @Builder
-  emptyTabBar() {
-    Column()
-      .width('100%')
-      .height('100%')
-      .hitTestBehavior(HitTestMode.None)
-  }
-
+  
   @Builder
   tabHeaderExplore() {
     Row() {
@@ -868,7 +1149,7 @@ struct MainPage {
     Stack() {
       Navigation(this.navStack) {
       Stack({ alignContent: Alignment.Bottom }) {
-        Tabs({ barPosition: BarPosition.End, controller: this.tabsController }) {
+        HdsTabs({ barPosition: BarPosition.End, controller: this.tabsController, index: this.activeTab }) {
           TabContent() {
             HdsNavigation(this.stackExplore) {
               WpExploreTab({
@@ -902,7 +1183,7 @@ struct MainPage {
             .width('100%')
             .height('100%')
           }
-          .tabBar(this.emptyTabBar())
+          .tabBar(this.tabItem(0, '探索', $r('sys.symbol.house')))
 
           TabContent() {
             HdsNavigation(this.stackSaved) {
@@ -927,7 +1208,7 @@ struct MainPage {
             .width('100%')
             .height('100%')
           }
-          .tabBar(this.emptyTabBar())
+          .tabBar(this.tabItem(1, '保存', $r('sys.symbol.bookmark')))
 
           TabContent() {
             HdsNavigation(this.stackSearch) {
@@ -952,7 +1233,7 @@ struct MainPage {
             .width('100%')
             .height('100%')
           }
-          .tabBar(this.emptyTabBar())
+          .tabBar(this.tabItem(2, '搜索', $r('sys.symbol.magnifyingglass')))
 
           TabContent() {
             HdsNavigation(this.stackHistory) {
@@ -977,7 +1258,7 @@ struct MainPage {
             .width('100%')
             .height('100%')
           }
-          .tabBar(this.emptyTabBar())
+          .tabBar(this.tabItem(3, '活动', $r('sys.symbol.clock')))
 
           TabContent() {
             HdsNavigation(this.stackMore) {
@@ -1002,9 +1283,9 @@ struct MainPage {
             .width('100%')
             .height('100%')
           }
-          .tabBar(this.emptyTabBar())
+          .tabBar(this.tabItem(4, '更多', $r('sys.symbol.line_3_horizontal')))
         }
-        .barHeight(64)
+        .barHeight(56)
         .barOverlap(true)
         .barBackgroundColor(Color.Transparent)
         .scrollable(false)
@@ -1014,9 +1295,14 @@ struct MainPage {
         .barFloatingStyle({
           barSideMargin: 14,
           barBottomMargin: this.bottomInset + 10,
-          maskColor: wpBarMask(wpSurfaceLevel(this.matBar, this.materialLevel), this.dark),
-          maskHeight: 56,
-          systemMaterial: wpSurfaceMaterial(this.matBar, this.materialLevel),
+          gradientMask: {
+            maskColor: wpBarMask(wpSurfaceLevel(this.matBar, this.materialLevel), this.dark),
+            maskHeight: 56
+          },
+          systemMaterialEffect: {
+            materialType: this.hdsMaterialType(),
+            materialLevel: this.hdsMaterialLevel()
+          },
           adaptToHandedness: this.handOn
         })
         .animation({ duration: WpMotion.base, curve: WpMotion.soft })
@@ -1026,40 +1312,25 @@ struct MainPage {
           this.syncTabBar();
         })
         .onChange((index: number) => {
-        hilog.info(0x0000, 'WpTabs', 'Tabs onChange index=%{public}d', index);
-              this.activeTab = index;
+          hilog.info(0x0000, 'WpTabs', 'Tabs onChange index=%{public}d', index);
+          this.activeTab = index;
+          if (!this.indProgrammatic && this.indIndex !== index) {
+            this.moveIndicatorTo(index);
+          }
           WpNav.bind(this.stackOf(index));
           WpScroll.reset();
           WpScroll.clearHead();
         })
-
-        // 五等分的可点页签叠在浮岛底板上：底板和宽度交给系统 Tabs，点击由这一层自己派发，
-        // 这样 Tabs 不会因为点了 tabBar 而重建内容、把当前页签弹回第 0 个。
-        Row() {
-          this.tabItem(0, '探索', 'home')
-          this.tabItem(1, '保存', 'bookmark')
-          this.tabItem(2, '搜索', 'search')
-          this.tabItem(3, '活动', 'clock')
-          this.tabItem(4, '更多', 'dots')
-        }
-        .width('100%')
-        .height(64)
-        .padding({ left: 14, right: 14 })
-        .margin({ bottom: this.bottomInset + 10 })
-        .translate({ y: this.barHidden() ? 96 : 0 })
-        .opacity(this.barHidden() ? 0 : 1)
-        .enabled(!this.barHidden())
-        .hitTestBehavior(this.barHidden() ? HitTestMode.None : HitTestMode.Default)
-        .animation({
-          duration: this.barHidden() ? WpMotion.base : WpMotion.quick,
-          curve: this.barHidden() ? WpMotion.soft : WpMotion.spring
-        })
-        // 用默认命中策略：这一层必须自己吃掉点击，不能用 Transparent，
-        // 否则事件会穿透到下层 Tabs 的页签条，Tabs 会把索引重置成第 0 个（双击活动跳探索就是这么来的）
       }
       .width('100%')
       .height('100%')
       .backgroundColor(this.pageBg())
+      .onAreaChange((_oldValue: Area, newValue: Area) => {
+        const w: number = Number(newValue.width);
+        if (w > 0 && Math.abs(w - this.rootW) > 0.5) {
+          this.rootW = w;
+        }
+      })
     }
     .mode(NavigationMode.Stack)
     .hideTitleBar(true)
@@ -1068,6 +1339,11 @@ struct MainPage {
     .width('100%')
     .height('100%')
     .backgroundColor(this.pageBg())
+
+      // 液态指示器挂在根 Stack 最上层，位于导航容器之外
+      if (this.immersiveOn) {
+        this.liquidIndicatorLayer()
+      }
 
       // 光效只在系统材质里：底栏胶囊的光随指动由 systemMaterial(lightEffect) 自己合成，
       // 页面根不再挂全屏光晕/粒子层，也不挂 PanGesture——避免抢掉导航栏与列表的点击。
