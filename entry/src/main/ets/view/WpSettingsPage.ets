@@ -228,7 +228,6 @@ export struct WpSettingsPage {
   @StorageLink('wpGlassStrength') glassStrength: number = 70;
   @StorageLink('wpSmartInvert') smartInvert: boolean = true;
   @StorageLink('wpHandOn') handOn: boolean = true;
-  @StorageLink('wpBarStyle') barStyle: string = 'glass';
   @StorageLink('wpWifiOnly') wifiOnly: boolean = false;
   @StorageLink('wpImageDim') imageDim: boolean = false;
   @StorageLink('wpEditorMono') editorMono: boolean = false;
@@ -538,9 +537,6 @@ export struct WpSettingsPage {
     if (group === 'haptic') {
       return this.haptic === value;
     }
-    if (group === 'barStyle') {
-      return this.barStyle === value;
-    }
     return this.material === value;
   }
 
@@ -560,8 +556,6 @@ export struct WpSettingsPage {
           WpStore.setMotionPreset(value);
         } else if (group === 'haptic') {
           WpStore.setHaptic(value);
-        } else if (group === 'barStyle') {
-          WpStore.setBarStyle(value);
         } else {
           WpStore.setMaterial(value);
         }
@@ -709,30 +703,6 @@ export struct WpSettingsPage {
               .onClick(() => {
                 WpNav.openMaterial();
               })
-            }
-            .width('100%')
-            .padding(14)
-            .borderRadius(18)
-            .backgroundColor($r('sys.color.comp_background_list_card'))
-
-            this.sectionTitle('底部导航栏')
-            Column({ space: 10 }) {
-              Row() {
-                this.prefChip('barStyle', 'glass', '液态玻璃')
-                this.prefChip('barStyle', 'light', '跟光')
-              }
-              .width('100%')
-              .padding(4)
-              .borderRadius(12)
-              .backgroundColor($r('sys.color.interactive_pressed'))
-
-              Text(this.barStyle === 'glass'
-                ? '液态玻璃：选中页签外有独立玻璃透镜气泡，可拖动跟手、松手吸附切页'
-                : '跟光：原始悬浮玻璃底栏，只有系统点光源随手势流动，无独立指示气泡')
-                .fontSize(11)
-                .lineHeight(16)
-                .fontColor($r('sys.color.font_secondary'))
-                .width('100%')
             }
             .width('100%')
             .padding(14)

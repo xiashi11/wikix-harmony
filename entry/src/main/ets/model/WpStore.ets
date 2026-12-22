@@ -99,8 +99,6 @@ export class WpStore {
   static smartInvert: boolean = true;
   /** 智感握姿：悬浮胶囊跟随握持手左右贴靠 */
   static handOn: boolean = true;
-  /** 底部导航栏样式：glass 液态玻璃透镜气泡 / light 原始悬浮栏（系统点光源跟手） */
-  static barStyle: string = 'glass';
   /** 仅 Wi‑Fi 加载图片 */
   static wifiOnlyImages: boolean = false;
   static dark: boolean = false;
@@ -141,7 +139,6 @@ export class WpStore {
       WpStore.glassStrength = await WpStore.readNumber('glassStrength', 70);
       WpStore.smartInvert = await WpStore.readBoolean('smartInvert', true);
       WpStore.handOn = await WpStore.readBoolean('handOn', true);
-      WpStore.barStyle = await WpStore.readString('barStyle', 'glass');
       WpStore.wifiOnlyImages = await WpStore.readBoolean('wifiOnlyImages', false);
       WpStore.apiBase = await WpStore.readString('apiBase', '');
       WpStore.proxyEnable = await WpStore.readBoolean('proxyEnable', false);
@@ -1742,17 +1739,6 @@ export class WpStore {
       await WpStore.prefs.flush();
     }
     AppStorage.setOrCreate('wpHandOn', on);
-  }
-
-  /** 底部导航栏样式：glass 液态玻璃透镜气泡 / light 原始悬浮栏（系统点光源跟手） */
-  static async setBarStyle(style: string): Promise<void> {
-    const v: string = style === 'light' ? 'light' : 'glass';
-    WpStore.barStyle = v;
-    if (WpStore.prefs !== null) {
-      await WpStore.prefs.put('barStyle', v);
-      await WpStore.prefs.flush();
-    }
-    AppStorage.setOrCreate('wpBarStyle', v);
   }
 
   /** 仅 Wi‑Fi 加载图片：只改「图片能不能出」，不动用户自己的图片总开关 */
