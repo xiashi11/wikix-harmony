@@ -57,23 +57,16 @@ import { WpRecInterestsPage } from '../view/WpRecInterestsPage';
 struct MainPage {
   /** 只用于页签指示器样式，不驱动 Tabs 的 index（index 一变就是硬切、没有过渡） */
   @State activeTab: number = 0;
-  /** 底栏液态指示器：锚点索引 / 显示索引 / 拖动偏移 / 移动态 / 形变量 / 容器宽度 */
+  /** 底栏液态透镜：锚点索引 / 拖动偏移 / 移动态 / 胶囊尺寸 */
   @State rootW: number = 360;
   @State indIndex: number = 0;
-  @State indDisplay: number = 0;
   @State indOffsetX: number = 0;
   @State indMoving: boolean = false;
-  @State indNear: boolean = true;
   @State indW: number = 92;
   @State indH: number = 54;
   private readonly indRestW: number = 92;
   private readonly indRestH: number = 54;
-  private readonly indSidePad: number = 10;
   private indTimer: number = -1;
-  private indLastOffset: number = 0;
-  private indVel: number = 0;
-  private indSmoothVel: number = 0;
-  private indDir: number = 0;
   private indProgrammatic: boolean = false;
   /** 启动时的页签快照（仅用于 WpNav 绑定初始栈，不再作为 Tabs 的 index 参数，避免重建时被拉回首页签） */
   bootTab: number = 0;
@@ -326,28 +319,33 @@ struct MainPage {
     return $r('sys.symbol.house');
   }
 
-  /** 悬浮底栏自定义页签项：底板仍是 HdsTabs 系统沉浸材质，内容由应用层绘制，让上层液态指示器能正常接收触摸 */
+  /** 悬浮底栏自定义页签项：底板仍是 HdsTabs 系统沉浸材质，内容由应用层绘制，让上层液态透镜能正常接收触摸 */
   @Builder
   tabItem(index: number, label: string, symbol: Resource) {
     Column({ space: 1 }) {
       SymbolGlyph(symbol)
         .fontSize(23)
-        .fontColor([this.activeTab === index && !this.immersiveOn ? $r('sys.color.icon_emphasize') : $r('sys.color.icon_primary')])
+        .fontColor([this.activeTab === index ? $r('sys.color.icon_emphasize') : $r('sys.color.icon_primary')])
         .renderingStrategy(SymbolRenderingStrategy.SINGLE)
       Text(label)
         .fontSize(10)
-        .fontWeight(this.activeTab === index && !this.immersiveOn ? FontWeight.Medium : FontWeight.Regular)
-        .fontColor(this.activeTab === index && !this.immersiveOn ? $r('sys.color.font_emphasize') : $r('sys.color.font_primary'))
+        .fontWeight(this.activeTab === index ? FontWeight.Medium : FontWeight.Regular)
+        .fontColor(this.activeTab === index ? $r('sys.color.font_emphasize') : $r('sys.color.font_primary'))
     }
     .width('100%')
     .height('100%')
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
-    // 沉浸模式下选中项由上层液态指示器呈现，底层隐藏避免透过玻璃重影
-    .opacity(this.activeTab === index && this.immersiveOn ? 0 : 1)
+    .opacity(this.immersiveOn && this.activeTab === index ? 0 : 1)
     .onClick(() => {
+      const wasActive: boolean = this.activeTab === index;
       this.onTabBarClick(index);
-      if (this.activeTab !== index) {
+      if (!wasActive) {
+        // 气泡与图标高亮立即响应，不等原生切页动画结束后的 onChange
+        this.activeTab = index;
+        if (this.immersiveOn) {
+          this.moveIndicatorTo(index);
+        }
         this.tabsController.changeIndex(index);
       }
     })
@@ -412,46 +410,40 @@ struct MainPage {
   }
 
   private slotWidthVp(): number {
-    return (this.barWidthVp() - this.indSidePad * 2) / 5;
+    // HdsTabs 悬浮栏内页签行左右各内缩 22vp，槽位与真实页签中心一致
+    return (this.barWidthVp() - this.tabInsetVp * 2) / 5;
   }
+
+  /** 悬浮栏内部页签行左右内缩（实测与 HdsTabs 内部布局一致，vp） */
+  private tabInsetVp: number = 22;
 
   /** 静止态指示器左边缘锚点（与底部页签图标中心严格对齐） */
   private indicatorAnchorX(): number {
     const idx: number = Math.max(0, Math.min(4, this.indIndex));
-    return this.indSidePad + idx * this.slotWidthVp() + (this.slotWidthVp() - this.indRestW) / 2;
+    const center: number = this.tabInsetVp + (idx + 0.5) * this.slotWidthVp();
+    return center - this.indRestW / 2 - this.glassShiftVp;
   }
 
-  private indicatorNearestIndex(): void {
-    const current: number = this.indicatorAnchorX() + this.indOffsetX + this.indRestW / 2;
-    let nearest: number = this.indIndex;
-    let best: number = Number.POSITIVE_INFINITY;
-    for (let i = 0; i < 5; i++) {
-      const center: number = this.indSidePad + i * this.slotWidthVp() + this.slotWidthVp() / 2;
-      const d: number = Math.abs(current - center);
-      if (d < best) {
-        best = d;
-        nearest = i;
-      }
-    }
-    this.indNear = best <= 28;
-    this.indDisplay = nearest;
+  /** 嵌套 HdsTabs 玻璃胶囊视觉中心相对外框中心的偏移（vp） */
+  private glassShiftVp: number = 2.4;
+
+  /** 透镜胶囊当前中心（bar 局部坐标，随拖动偏移） */
+  private bubbleCenterX(): number {
+    return this.indicatorAnchorX() + this.indOffsetX + this.indRestW / 2 + this.glassShiftVp;
   }
 
-  /** 切换页签：指示器先鼓成移动态，再弹簧滑到新锚点并回落静止态 */
+  /** 切换页签：透镜先鼓成移动态，再弹簧滑到新锚点并回落静止态 */
   private moveIndicatorTo(index: number): void {
     if (this.indIndex === index) {
-      this.indDisplay = index;
       return;
     }
     this.indMoving = true;
-    this.indNear = false;
     this.getUIContext().animateTo({ duration: WpMotion.quick, curve: WpMotion.spring }, () => {
       this.indW = 104;
       this.indH = 64;
     });
     this.getUIContext().animateTo({ duration: 300, curve: WpMotion.spring }, () => {
       this.indIndex = index;
-      this.indDisplay = index;
       this.indOffsetX = 0;
     });
     if (this.indTimer >= 0) {
@@ -460,7 +452,6 @@ struct MainPage {
     this.indTimer = setTimeout(() => {
       this.indTimer = -1;
       this.indMoving = false;
-      this.indNear = true;
       this.setIndicatorRest();
     }, 330);
   }
@@ -469,47 +460,18 @@ struct MainPage {
     this.getUIContext().animateTo({ duration: WpMotion.quick, curve: WpMotion.spring }, () => {
       this.indW = this.indRestW;
       this.indH = this.indRestH;
-      this.indDisplay = this.indIndex;
     });
-    this.indVel = 0;
-    this.indSmoothVel = 0;
-  }
-
-  private deformIndicator(rawVel: number): void {
-    this.indVel = rawVel;
-    this.indSmoothVel = this.indSmoothVel * 0.7 + rawVel * 0.3;
-    const abs: number = Math.abs(this.indSmoothVel);
-    if (abs < 0.1) {
-      this.indW = 104;
-      this.indH = 64;
-      return;
-    }
-    const norm: number = Math.min(abs / 25, 1);
-    const amount: number = Math.sqrt(norm) * 30;
-    const sameDir: boolean = this.indDir === 0 || (this.indSmoothVel > 0 ? 1 : -1) === this.indDir;
-    if (this.indDir === 0) {
-      this.indDir = this.indSmoothVel > 0 ? 1 : -1;
-    }
-    if (sameDir) {
-      this.indW = 104 + amount;
-      this.indH = Math.max(48, 64 - amount * 0.45);
-    } else {
-      this.indW = Math.max(72, 104 - amount * 0.5);
-      this.indH = 64 + amount;
-    }
   }
 
   private finishIndicatorDrag(): void {
     const moved: number = Math.round(this.indOffsetX / this.slotWidthVp());
     const next: number = Math.max(0, Math.min(4, this.indIndex + moved));
     this.indMoving = false;
-    this.indNear = true;
     if (next !== this.indIndex) {
       this.indProgrammatic = true;
       this.indMoving = true;
       this.getUIContext().animateTo({ duration: 300, curve: WpMotion.spring }, () => {
         this.indIndex = next;
-        this.indDisplay = next;
         this.indOffsetX = 0;
       });
       if (this.indTimer >= 0) {
@@ -538,27 +500,45 @@ struct MainPage {
     }
   }
 
-  /** 液态指示器内部内容：与底层选中页签同色同符号，拖动时远离锚点自动虚化 */
+  /** 嵌套 HdsTabs 的内部页签留空：玻璃层只负责系统材质，清晰透镜内容由上层统一绘制一份 */
   @Builder
-  indicatorContent() {
-    Column({ space: 1 }) {
-      SymbolGlyph(this.tabSymbol(this.indDisplay))
-        .fontSize(23)
-        .fontColor([$r('sys.color.icon_emphasize')])
-        .renderingStrategy(SymbolRenderingStrategy.SINGLE)
-        .blur(this.indMoving && !this.indNear ? 16 : 0)
-        .animation({ duration: 240, curve: Curve.Smooth })
-      Text(this.labels[this.indDisplay])
-        .fontSize(10)
-        .fontWeight(FontWeight.Medium)
-        .fontColor($r('sys.color.font_emphasize'))
-        .blur(this.indMoving && !this.indNear ? 16 : 0)
-        .animation({ duration: 240, curve: Curve.Smooth })
+  emptyIndicatorTab() {
+    Column() {
     }
     .width('100%')
     .height('100%')
-    .justifyContent(FlexAlign.Center)
-    .alignItems(HorizontalAlign.Center)
+  }
+
+  /** 液态透镜内容：整条页签栏的清晰蓝色副本，随气泡裁剪并做系统球面化，呈现折射/变色效果而不是模糊 */
+  @Builder
+  indicatorContent() {
+    Row() {
+      ForEach([0, 1, 2, 3, 4], (i: number) => {
+        Column({ space: 1 }) {
+          SymbolGlyph(this.tabSymbol(i))
+            .fontSize(23)
+            .fontColor([$r('sys.color.icon_emphasize')])
+            .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+          Text(this.labels[i])
+            .fontSize(10)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('sys.color.font_emphasize'))
+        }
+        .layoutWeight(1)
+        .height(56)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        // 只让真正进入透镜范围的页签出现在副本里，静止时不会在胶囊边缘漏出邻居图标的蓝色残片
+        .opacity(Math.abs(this.tabInsetVp + (i + 0.5) * this.slotWidthVp() - this.bubbleCenterX()) <=
+          this.indW / 2 ? 1 : 0)
+      })
+    }
+    .width(this.barWidthVp() - this.tabInsetVp * 2)
+    .height(56)
+    .translate({
+      x: this.tabInsetVp - (this.indicatorAnchorX() + this.indOffsetX) - this.indRestW / 2 -
+        this.glassShiftVp + (this.barWidthVp() - this.tabInsetVp * 2) / 2
+    })
   }
 
   /** 液态玻璃指示器浮层：系统 HdsTabs 单页签 + 沉浸材质，随拖动形变、松手吸附 */
@@ -570,7 +550,7 @@ struct MainPage {
           Row() {
             HdsTabs() {
               TabContent()
-                .tabBar(this.indicatorContent())
+                .tabBar(this.emptyIndicatorTab())
             }
             .barWidth(this.indW)
             .barHeight(this.indH)
@@ -580,8 +560,8 @@ struct MainPage {
               gradientMask: { maskColor: Color.Transparent },
               barBottomMargin: 8,
               systemMaterialEffect: {
-                materialType: this.hdsMaterialType(),
-                materialLevel: this.hdsMaterialLevel()
+                materialType: hdsMaterial.MaterialType.IMMERSIVE,
+                materialLevel: hdsMaterial.MaterialLevel.EXQUISITE
               }
             })
             // 纯展示玻璃：连同内部页签节点整体退出触摸测试，避免吞掉外层气泡的点击/拖拽
@@ -591,14 +571,23 @@ struct MainPage {
           .size({ width: this.indW + 32, height: this.indH + 32 })
           .padding(8)
           .borderRadius(30)
-          // 静止态薄白遮罩：让系统材质气泡有清楚的玻璃体与边缘高光，移动时让位给光效
-          Row()
-            .width(this.indRestW)
-            .height(this.indRestH)
-            .borderRadius(30)
-            .backgroundColor(this.indMoving ? '#00FFFFFF' : '#33FFFFFF')
-            .animation({ curve: WpMotion.spring })
+          // 系统球面化透镜层：裁剪与球面化分离，内容清晰、只做轻微弧度形变与强调色染色
+          Stack({ alignContent: Alignment.Center }) {
+            Stack({ alignContent: Alignment.Center }) {
+              this.indicatorContent()
+            }
+            .width(this.indW + 16)
+            .height(this.indH + 16)
+            .sphericalEffect(0.15)
             .hitTestBehavior(HitTestMode.None)
+          }
+          .width(this.indW + 16)
+          .height(this.indH + 16)
+          .borderRadius(36)
+          .clip(true)
+          .translate({ x: this.glassShiftVp })
+          .animation({ curve: WpMotion.spring })
+          .hitTestBehavior(HitTestMode.None)
         }
         .width(this.indRestW)
         .height(80)
@@ -615,28 +604,18 @@ struct MainPage {
           PanGesture({ direction: PanDirection.Horizontal })
             .onActionStart(() => {
               this.indMoving = true;
-              this.indNear = true;
               this.indOffsetX = 0;
-              this.indLastOffset = 0;
-              this.indVel = 0;
-              this.indSmoothVel = 0;
-              this.indDir = 0;
-              this.indDisplay = this.indIndex;
               this.getUIContext().animateTo({ duration: WpMotion.quick, curve: WpMotion.spring }, () => {
                 this.indW = 104;
                 this.indH = 64;
               });
             })
             .onActionUpdate((event: GestureEvent) => {
-              const v: number = event.offsetX - this.indLastOffset;
-              this.indLastOffset = event.offsetX;
-              this.deformIndicator(v);
               if ((this.indIndex === 0 && event.offsetX < 0) || (this.indIndex === 4 && event.offsetX > 0)) {
                 this.indOffsetX = event.offsetX * 0.3;
               } else {
                 this.indOffsetX = event.offsetX;
               }
-              this.indicatorNearestIndex();
             })
             .onActionEnd(() => {
               this.finishIndicatorDrag();
