@@ -23,6 +23,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('wpGlassStrength', 70);
     AppStorage.setOrCreate('wpSmartInvert', true);
     AppStorage.setOrCreate('wpHandOn', true);
+    AppStorage.setOrCreate('wpBarStyle', 'glass');
     AppStorage.setOrCreate('wpWifiOnly', false);
     AppStorage.setOrCreate('wpImagesOn', true);
     AppStorage.setOrCreate('wpMatRev', 0);
@@ -214,6 +215,7 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate('wpGlassStrength', WpStore.glassStrength);
       AppStorage.setOrCreate('wpSmartInvert', WpStore.smartInvert);
       AppStorage.setOrCreate('wpHandOn', WpStore.handOn);
+      AppStorage.setOrCreate('wpBarStyle', WpStore.barStyle);
       AppStorage.setOrCreate('wpWifiOnly', WpStore.wifiOnlyImages);
       WpStore.refreshImages();
       AppStorage.setOrCreate('wpApiBase', WpStore.apiBase);

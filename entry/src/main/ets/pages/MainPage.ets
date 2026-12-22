@@ -121,6 +121,8 @@ struct MainPage {
   @StorageProp('wpGlassStrength') glassStrength: number = 70;
   /** 智感握姿：交给系统判定握持手，底栏胶囊左右贴靠 */
   @StorageProp('wpHandOn') handOn: boolean = true;
+  /** 底部导航栏样式：glass 液态玻璃透镜气泡 / light 原始悬浮栏跟光 */
+  @StorageProp('wpBarStyle') @Watch('onBarStyleChanged') barStyle: string = 'glass';
   private guideSwiper: SwiperController = new SwiperController();
   private navStack: NavPathStack = new NavPathStack();
   /** 每个一级页一条独立栈：标题栏才能是 NavDestination 的系统栏（带沉浸材质） */
@@ -184,6 +186,25 @@ struct MainPage {
       AppStorage.setOrCreate('wpTabHide', false);
     }
     this.syncTabBar();
+  }
+
+  /** 是否显示液态玻璃透镜气泡：支持沉浸材质且底栏样式选为液态玻璃 */
+  private glassBubbleOn(): boolean {
+    return this.immersiveOn && this.barStyle === 'glass';
+  }
+
+  /** 外观里切换底栏样式：切回液态玻璃时让气泡立刻对齐当前页签 */
+  onBarStyleChanged(): void {
+    if (this.indTimer >= 0) {
+      clearTimeout(this.indTimer);
+      this.indTimer = -1;
+    }
+    this.indMoving = false;
+    this.indProgrammatic = false;
+    this.indIndex = this.activeTab;
+    this.indOffsetX = 0;
+    this.indW = this.indRestW;
+    this.indH = this.indRestH;
   }
 
   aboutToAppear(): void {
@@ -336,14 +357,14 @@ struct MainPage {
     .height('100%')
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
-    .opacity(this.immersiveOn && this.activeTab === index ? 0 : 1)
+    .opacity(this.glassBubbleOn() && this.activeTab === index ? 0 : 1)
     .onClick(() => {
       const wasActive: boolean = this.activeTab === index;
       this.onTabBarClick(index);
       if (!wasActive) {
         // 气泡与图标高亮立即响应，不等原生切页动画结束后的 onChange
         this.activeTab = index;
-        if (this.immersiveOn) {
+        if (this.glassBubbleOn()) {
           this.moveIndicatorTo(index);
         }
         this.tabsController.changeIndex(index);
@@ -578,7 +599,7 @@ struct MainPage {
             }
             .width(this.indW + 16)
             .height(this.indH + 16)
-            .sphericalEffect(0.15)
+            .sphericalEffect(0.65)
             .hitTestBehavior(HitTestMode.None)
           }
           .width(this.indW + 16)
@@ -1293,7 +1314,10 @@ struct MainPage {
         .onChange((index: number) => {
           hilog.info(0x0000, 'WpTabs', 'Tabs onChange index=%{public}d', index);
           this.activeTab = index;
-          if (!this.indProgrammatic && this.indIndex !== index) {
+          if (!this.glassBubbleOn()) {
+            this.indIndex = index;
+            this.indOffsetX = 0;
+          } else if (!this.indProgrammatic && this.indIndex !== index) {
             this.moveIndicatorTo(index);
           }
           WpNav.bind(this.stackOf(index));
@@ -1320,7 +1344,7 @@ struct MainPage {
     .backgroundColor(this.pageBg())
 
       // 液态指示器挂在根 Stack 最上层，位于导航容器之外
-      if (this.immersiveOn) {
+      if (this.glassBubbleOn()) {
         this.liquidIndicatorLayer()
       }
 
