@@ -10,12 +10,20 @@ import { WpIcon } from '../common/WpIcon';
 import { WpAuth } from '../common/WpAuth';
 import { common } from '@kit.AbilityKit';
 
+interface WpMenuRowParams {
+  icon: string;
+  title: string;
+  value: string;
+  onTap: () => void;
+}
+
 @Component
 export struct WpMoreTab {
   @StorageProp('wpTopInset') topInset: number = 0;
   @StorageProp('wpBottomInset') bottomInset: number = 0;
   @StorageProp('wpLang') lang: string = 'zh';
   @StorageProp('wpTheme') theme: string = 'system';
+  @StorageProp('wpInterestsRev') interestsRev: number = 0;
   @StorageLink('wpSavedRev') savedRev: number = 0;
   @StorageLink('wpRecRev') recRev: number = 0;
   @StorageLink('wpHistoryRev') historyRev: number = 0;
@@ -70,8 +78,28 @@ export struct WpMoreTab {
     return '跟随系统';
   }
 
+  private savedLabel(): string {
+    const rev: number = this.savedRev;
+    if (rev < 0) {
+      return '';
+    }
+    return WpStore.totalSaved().toString() + ' 个条目';
+  }
+
+  private discoverLabel(): string {
+    const rev: number = this.recRev;
+    if (rev < 0) {
+      return '';
+    }
+    return WpStore.recEnabled() ? ('推荐阅读列表 · ' + WpRecList.frequencyLabel(WpStore.recFrequency()) + '更新') : '已关闭';
+  }
+
   /** 兴趣领域副标题：已选几个 / 未选 */
   private interestLabel(): string {
+    const rev: number = this.interestsRev;
+    if (rev < 0) {
+      return '';
+    }
     const picked: string[] = WpStore.interests();
     if (picked.length === 0) {
       return '未设置';
@@ -91,16 +119,16 @@ export struct WpMoreTab {
   }
 
   @Builder
-  menuRow(icon: string, title: string, value: string, onTap: () => void) {
+  menuRow($$: WpMenuRowParams) {
     Row({ space: 14 }) {
-      WpIcon({ iconName: icon, iconSize: 22, iconColor: $r('sys.color.font_secondary') })
-      Text(title)
+      WpIcon({ iconName: $$.icon, iconSize: 22, iconColor: $r('sys.color.font_secondary') })
+      Text($$.title)
         .fontSize(16)
         .fontWeight(FontWeight.Medium)
         .fontColor($r('sys.color.font_primary'))
         .layoutWeight(1)
-      if (value.length > 0) {
-        Text(value)
+      if ($$.value.length > 0) {
+        Text($$.value)
           .fontSize(13)
           .fontColor($r('sys.color.font_secondary'))
       }
@@ -110,18 +138,18 @@ export struct WpMoreTab {
     .height(56)
     .padding({ left: 16, right: 14 })
     .alignItems(VerticalAlign.Center)
-    .backgroundColor(this.pressedRow === title ? $r('sys.color.interactive_pressed') : Color.Transparent)
-    .scale({ x: this.pressedRow === title ? 0.99 : 1, y: this.pressedRow === title ? 0.99 : 1 })
+    .backgroundColor(this.pressedRow === $$.title ? $r('sys.color.interactive_pressed') : Color.Transparent)
+    .scale({ x: this.pressedRow === $$.title ? 0.99 : 1, y: this.pressedRow === $$.title ? 0.99 : 1 })
     .animation({ duration: WpMotion.instant, curve: Curve.Friction })
     .onTouch((event: TouchEvent) => {
       if (event.type === TouchType.Down) {
-        this.pressedRow = title;
+        this.pressedRow = $$.title;
       } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
         this.pressedRow = '';
       }
     })
     .onClick(() => {
-      onTap();
+      $$.onTap();
     })
   }
 
@@ -182,37 +210,52 @@ export struct WpMoreTab {
 
           WpSectionHeader({ title: '阅读', plain: true })
           Column() {
-            this.menuRow('globe', '内容语言', WpStore.langLabel(this.lang), () => {
-              WpNav.openLanguage();
+            this.menuRow({
+              icon: 'globe', title: '内容语言', value: WpStore.langLabel(this.lang), onTap: () => {
+                WpNav.openLanguage();
+              }
             })
             Divider().color($r('sys.color.comp_divider')).margin({ left: 52 })
-            this.menuRow('sun', '外观与文字', this.themeLabel(), () => {
-              WpNav.openSettings();
+            this.menuRow({
+              icon: 'sun', title: '外观与文字', value: this.themeLabel(), onTap: () => {
+                WpNav.openSettings();
+              }
             })
             Divider().color($r('sys.color.comp_divider')).margin({ left: 52 })
-            this.menuRow('bookmarkLine', '阅读列表', WpStore.totalSaved().toString() + ' 个条目', () => {
-              WpNav.openList('default');
+            this.menuRow({
+              icon: 'bookmarkLine', title: '阅读列表', value: this.savedLabel(), onTap: () => {
+                WpNav.openList('default');
+              }
             })
             Divider().color($r('sys.color.comp_divider')).margin({ left: 52 })
-            this.menuRow('shuffle', '发现',
-              WpStore.recEnabled() ? ('推荐阅读列表 · ' + WpRecList.frequencyLabel(WpStore.recFrequency()) + '更新') : '已关闭', () => {
+            this.menuRow({
+              icon: 'shuffle', title: '发现', value: this.discoverLabel(), onTap: () => {
                 WpNav.openRecSettings();
-              })
-            Divider().color($r('sys.color.comp_divider')).margin({ left: 52 })
-            this.menuRow('text', '建议编辑', '挑条目补内容', () => {
-              WpNav.openSuggested();
+              }
             })
             Divider().color($r('sys.color.comp_divider')).margin({ left: 52 })
-            this.menuRow('pin', '附近条目', '按定位', () => {
-              WpNav.openNearby();
+            this.menuRow({
+              icon: 'text', title: '建议编辑', value: '挑条目补内容', onTap: () => {
+                WpNav.openSuggested();
+              }
             })
             Divider().color($r('sys.color.comp_divider')).margin({ left: 52 })
-            this.menuRow('clock', '阅读洞察', '条目数 · 字数 · 时长', () => {
-              WpNav.openInsights();
+            this.menuRow({
+              icon: 'pin', title: '附近条目', value: '按定位', onTap: () => {
+                WpNav.openNearby();
+              }
             })
             Divider().color($r('sys.color.comp_divider')).margin({ left: 52 })
-            this.menuRow('character', '兴趣领域', this.interestLabel(), () => {
-              WpNav.openInterests();
+            this.menuRow({
+              icon: 'clock', title: '阅读洞察', value: '条目数 · 字数 · 时长', onTap: () => {
+                WpNav.openInsights();
+              }
+            })
+            Divider().color($r('sys.color.comp_divider')).margin({ left: 52 })
+            this.menuRow({
+              icon: 'character', title: '兴趣领域', value: this.interestLabel(), onTap: () => {
+                WpNav.openInterests();
+              }
             })
           }
           .width('100%')
@@ -222,12 +265,16 @@ export struct WpMoreTab {
 
           WpSectionHeader({ title: '账号', plain: true })
           Column() {
-            this.menuRow('bookmarkLine', '监视列表', '跟进他人修改', () => {
-              WpNav.openWatchlist();
+            this.menuRow({
+              icon: 'bookmarkLine', title: '监视列表', value: '跟进他人修改', onTap: () => {
+                WpNav.openWatchlist();
+              }
             })
             Divider().color($r('sys.color.comp_divider')).margin({ left: 52 })
-            this.menuRow('bell', '通知', '讨论留言 · 提及 · 编辑', () => {
-              WpNav.openNotifications();
+            this.menuRow({
+              icon: 'bell', title: '通知', value: '讨论留言 · 提及 · 编辑', onTap: () => {
+                WpNav.openNotifications();
+              }
             })
           }
           .width('100%')
@@ -237,16 +284,22 @@ export struct WpMoreTab {
 
           WpSectionHeader({ title: '关于', plain: true })
           Column() {
-            this.menuRow('info', '关于维基百科', '', () => {
-              WpNav.openAbout();
+            this.menuRow({
+              icon: 'info', title: '关于维基百科', value: '', onTap: () => {
+                WpNav.openAbout();
+              }
             })
             Divider().color($r('sys.color.comp_divider')).margin({ left: 52 })
-            this.menuRow('copyright', '版权与许可', 'CC BY-SA 4.0', () => {
-              WpNav.openAbout();
+            this.menuRow({
+              icon: 'copyright', title: '版权与许可', value: 'CC BY-SA 4.0', onTap: () => {
+                WpNav.openAbout();
+              }
             })
             Divider().color($r('sys.color.comp_divider')).margin({ left: 52 })
-            this.menuRow('share', '支持维基百科', '前往官方捐款页', () => {
-              this.openDonate();
+            this.menuRow({
+              icon: 'share', title: '支持维基百科', value: '前往官方捐款页', onTap: () => {
+                this.openDonate();
+              }
             })
           }
           .width('100%')

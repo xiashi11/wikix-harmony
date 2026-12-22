@@ -86,7 +86,7 @@ export struct WpAboutPage {
                 .fontSize(20)
                 .fontWeight(FontWeight.Bold)
                 .fontColor($r('sys.color.font_primary'))
-              Text('HarmonyOS 原生客户端 · 1.2')
+              Text('HarmonyOS 原生客户端 · 1.3')
                 .fontSize(12)
                 .fontColor($r('sys.color.font_secondary'))
             }

@@ -1084,7 +1084,7 @@ export struct WpSavedTab {
         this.tabChip('collection', '收藏', this.recNew)
       }
       .width('100%')
-      .padding({ top: this.topInset + 58, bottom: 0 })
+      .padding({ top: this.topInset + 70, bottom: 0 })
       .backgroundColor($r('sys.color.background_primary'))
 
       Divider()

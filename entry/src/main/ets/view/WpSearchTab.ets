@@ -344,7 +344,7 @@ export struct WpSearchTab {
       .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .padding({ top: this.topInset + 58, bottom: 8 })
+    .padding({ top: this.topInset + 70, bottom: 8 })
   }
 
   @Builder

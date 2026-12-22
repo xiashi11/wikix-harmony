@@ -829,7 +829,7 @@ export struct WpHistoryTab {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 16, right: 16, top: this.topInset + 58 })
+    .padding({ left: 16, right: 16, top: this.topInset + 70 })
     .backgroundColor($r('sys.color.background_primary'))
   }
 
